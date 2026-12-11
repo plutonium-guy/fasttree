@@ -1,7 +1,7 @@
 import type { Effort } from '../tuner/tune';
 import type { Task } from '../types';
 import type { Dispatch } from './App';
-import { canTrain, featureChoices, taskOptions, type AppState } from './state';
+import { canTrain, featureChoices, featureKind, taskOptions, type AppState, type FeatureKind } from './state';
 
 const TASK_LABELS: Record<Task, string> = {
   regression: 'A number (regression)',
@@ -14,8 +14,6 @@ const EFFORTS: { value: Effort; label: string }[] = [
   { value: 'balanced', label: 'Balanced (about 2 minutes)' },
   { value: 'thorough', label: 'Thorough (about 10 minutes)' },
 ];
-
-const KIND_LABELS = { numeric: 'number', categorical: 'category', skip: 'not used' } as const;
 
 export function ColumnsStep({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
   const csv = state.csv;
@@ -83,7 +81,7 @@ export function ColumnsStep({ state, dispatch }: { state: AppState; dispatch: Di
       </h2>
       <p class="hint">
         Tick the columns that could help with the prediction. Columns that look like IDs, dates or a single repeated
-        value start unticked.
+        value start unticked. Each column is used as a number or as a category; change it if the guess is wrong.
       </p>
       <fieldset class="columns" aria-labelledby="step-features" disabled={locked}>
         {csv.columns
@@ -99,9 +97,28 @@ export function ColumnsStep({ state, dispatch }: { state: AppState; dispatch: Di
                   onChange={(e) => dispatch({ type: 'featureToggled', name: c.name, checked: e.currentTarget.checked })}
                 />
                 <label for={id}>
-                  <span class="column-name">{c.name}</span>{' '}
-                  <span class={`tag tag-${c.kind}`}>{KIND_LABELS[c.kind]}</span>
+                  <span class="column-name">{c.name}</span>
+                  {c.kind === 'skip' && (
+                    <>
+                      {' '}
+                      <span class="tag tag-skip">not used</span>
+                    </>
+                  )}
                 </label>
+                <select
+                  class="column-kind"
+                  data-testid={`kind-${c.name}`}
+                  aria-label={`Use ${c.name} as`}
+                  title={c.canBeNumber ? undefined : 'This column does not hold numbers, so it can only be a category.'}
+                  value={featureKind(state, c)}
+                  disabled={!c.canBeNumber}
+                  onChange={(e) =>
+                    dispatch({ type: 'kindChosen', name: c.name, kind: e.currentTarget.value as FeatureKind })
+                  }
+                >
+                  <option value="numeric">number</option>
+                  <option value="categorical">category</option>
+                </select>
                 {c.kind === 'skip' && <p class="column-reason">{c.reason}</p>}
               </div>
             );

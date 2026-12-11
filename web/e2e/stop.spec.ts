@@ -23,6 +23,7 @@ test('Stop ends a Balanced run early with results, and the page stays usable', a
   const file = churn('churn-new.csv', 30, 22, false);
   const out = parseCsv(await predict(page, file, 30));
   expect(out.header).toEqual(['a', 'b', 'city', 'prediction', 'probability']);
+  await expect(byId(page, 'probability-of')).toHaveText('The "probability" column is the chance of "yes".');
   for (const r of out.rows) {
     expect(['yes', 'no']).toContain(r[3]);
     const p = Number(r[4]);

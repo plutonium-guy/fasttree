@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import type { Dispatch } from './App';
 import { downloadText } from './download';
-import { canPredict, leaderboard, type AppState } from './state';
+import { canPredict, canUseTrainedModel, leaderboard, type AppState } from './state';
 import { DropZone } from './UploadStep';
 
 export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
@@ -19,7 +19,12 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
         {starred && (
           <>
             {' '}
-            <button type="button" class="link-button" onClick={() => dispatch({ type: 'useTrainedModel' })}>
+            <button
+              type="button"
+              class="link-button"
+              disabled={!canUseTrainedModel(state)}
+              onClick={() => dispatch({ type: 'useTrainedModel' })}
+            >
               Use the model trained above instead
             </button>
           </>
@@ -62,6 +67,11 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
             <p class="status">
               Predicted {p.rows.toLocaleString('en-US')} {p.rows === 1 ? 'row' : 'rows'}.
             </p>
+            {p.probabilityOf !== null && (
+              <p class="status" data-testid="probability-of">
+                The "probability" column is the chance of "{p.probabilityOf}".
+              </p>
+            )}
             {p.unseenCategories > 0 && (
               <p class="warning">
                 {p.unseenCategories.toLocaleString('en-US')}{' '}
@@ -101,7 +111,10 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
             const f = input.files?.[0];
             input.value = '';
             if (!f) return;
-            void f.text().then((text) => dispatch({ type: 'modelFileChosen', name: f.name, text }));
+            f.text().then(
+              (text) => dispatch({ type: 'modelFileChosen', name: f.name, text }),
+              () => dispatch({ type: 'modelFileUnreadable' }),
+            );
           }}
         />
         {state.busy === 'model' && <p class="status">Loading the model file…</p>}

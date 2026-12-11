@@ -37,6 +37,17 @@ export function App() {
     };
   }, [dispatch]);
 
+  useEffect(() => {
+    // A file dropped outside the drop boxes would otherwise make the browser open it and leave the page.
+    const block = (e: DragEvent) => e.preventDefault();
+    window.addEventListener('dragover', block);
+    window.addEventListener('drop', block);
+    return () => {
+      window.removeEventListener('dragover', block);
+      window.removeEventListener('drop', block);
+    };
+  }, []);
+
   const step = stepOf(state);
 
   return (

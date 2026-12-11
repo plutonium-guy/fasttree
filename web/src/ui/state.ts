@@ -15,13 +15,18 @@ export type UiEvent =
   | { type: 'targetChosen'; target: string }
   | { type: 'taskChosen'; task: Task }
   | { type: 'featureToggled'; name: string; checked: boolean }
+  | { type: 'kindChosen'; name: string; kind: FeatureKind }
   | { type: 'effortChosen'; effort: Effort }
   | { type: 'trainPressed' }
   | { type: 'stopPressed' }
   | { type: 'modelFileChosen'; name: string; text: string }
+  /** The browser could not read the chosen model file. */
+  | { type: 'modelFileUnreadable' }
   | { type: 'useTrainedModel' }
   | { type: 'predictFileChosen'; file: File }
   | { type: 'dismissError' };
+
+export type FeatureKind = FeatureChoice['kind'];
 
 /** A one-shot worker job the page waits for. Training is tracked separately in `training`. */
 export type Busy = 'csv' | 'model' | 'predict' | null;
@@ -51,6 +56,8 @@ export interface AppState {
   task: Task | null;
   /** Checkbox state per column name; the target's own entry is ignored while it is the target. */
   checked: Record<string, boolean>;
+  /** Number/category chosen by the person, per column name; absent means the detected kind. */
+  kinds: Record<string, FeatureKind>;
   effort: Effort;
   training: Training | null;
   results: TrainedResult[];
@@ -79,6 +86,7 @@ export const initialState: AppState = {
   detection: null,
   task: null,
   checked: {},
+  kinds: {},
   effort: 'balanced',
   training: null,
   results: [],
@@ -119,11 +127,22 @@ export function taskOptions(s: AppState): Task[] {
   return [d.task, ...d.alternatives.filter((t) => t !== d.task)];
 }
 
+/**
+ * How a column is used: the person's choice, else the detected kind. A column detected as not
+ * used is a category unless changed; only columns that read as numbers can be numbers.
+ */
+export function featureKind(s: AppState, c: ColumnInfo): FeatureKind {
+  const chosen = s.kinds[c.name];
+  if (chosen === 'numeric' && c.canBeNumber) return 'numeric';
+  if (chosen === 'categorical') return 'categorical';
+  return c.kind === 'numeric' ? 'numeric' : 'categorical';
+}
+
 export function featureChoices(s: AppState): FeatureChoice[] {
   if (!s.csv) return [];
   return s.csv.columns
     .filter((c) => c.name !== s.target && s.checked[c.name] === true)
-    .map((c) => ({ name: c.name, kind: c.kind === 'numeric' ? 'numeric' : 'categorical' }));
+    .map((c) => ({ name: c.name, kind: featureKind(s, c) }));
 }
 
 export function canTrain(s: AppState): boolean {
@@ -143,6 +162,11 @@ export function canStop(s: AppState): boolean {
   if (!t) return false;
   if (t.stoppedIn === null) return true;
   return t.stoppedIn === 'tuning' && t.phase === 'finishing';
+}
+
+/** Switching back from a loaded model file is not allowed while the page is busy. */
+export function canUseTrainedModel(s: AppState): boolean {
+  return s.busy === null && s.training === null && s.models.length > 0;
 }
 
 export function canPredict(s: AppState): boolean {
@@ -227,7 +251,8 @@ export function topImportance(r: TrainedResult, n = 10): { name: string; share: 
   return top.map((f) => ({ name: f.name, share: max > 0 ? f.gain / max : 0 }));
 }
 
-const RELOAD = /load your CSV/i;
+/** Fatal messages that already tell the person what to do next. */
+const RELOAD = /load your CSV|reload the page/i;
 
 function onResponse(s: AppState, r: Response): AppState {
   switch (r.type) {
@@ -243,6 +268,7 @@ function onResponse(s: AppState, r: Response): AppState {
         detection: null,
         task: null,
         checked,
+        kinds: {},
       };
     }
     case 'taskDetected': {
@@ -253,7 +279,8 @@ function onResponse(s: AppState, r: Response): AppState {
     case 'progress': {
       if (!s.training) return s;
       const p = r.progress;
-      const bests = Object.values(p.bestByEngine).filter((v): v is number => v !== undefined);
+      let best: number | null = null;
+      for (const v of Object.values(p.bestByEngine)) if (v !== undefined && (best === null || v < best)) best = v;
       return {
         ...s,
         training: {
@@ -262,7 +289,7 @@ function onResponse(s: AppState, r: Response): AppState {
           trial: p.trial,
           engine: p.engine,
           msLeft: p.msLeft,
-          best: bests.length > 0 ? Math.min(...bests) : null,
+          best,
         },
       };
     }
@@ -331,6 +358,7 @@ function onUi(s: AppState, e: UiEvent): AppState {
         detection: null,
         task: null,
         checked: {},
+        kinds: {},
         results: [],
         models: [],
         resultTask: null,
@@ -358,6 +386,12 @@ function onUi(s: AppState, e: UiEvent): AppState {
     case 'featureToggled':
       if (!s.csv || s.training !== null) return s;
       return { ...s, checked: { ...s.checked, [e.name]: e.checked } };
+    case 'kindChosen': {
+      if (!s.csv || s.training !== null) return s;
+      const c = s.csv.columns.find((x) => x.name === e.name);
+      if (!c || (e.kind === 'numeric' && !c.canBeNumber)) return s;
+      return { ...s, kinds: { ...s.kinds, [e.name]: e.kind } };
+    }
     case 'effortChosen':
       if (s.training !== null) return s;
       return { ...s, effort: e.effort };
@@ -389,12 +423,15 @@ function onUi(s: AppState, e: UiEvent): AppState {
       const t = s.training;
       if (!t || !canStop(s)) return s;
       const stoppedIn = t.phase === 'finishing' ? 'finishing' : 'tuning';
-      return { ...s, training: { ...t, stoppedIn }, outbox: [{ type: 'cancel' }] };
+      return { ...s, training: { ...t, stoppedIn }, outbox: [{ type: 'cancel', phase: stoppedIn }] };
     }
     case 'modelFileChosen':
       if (s.busy !== null || s.training !== null) return s;
       return { ...s, busy: 'model', pendingModelName: e.name, error: null, outbox: [{ type: 'loadModel', text: e.text }] };
+    case 'modelFileUnreadable':
+      return { ...s, error: 'That file could not be read.' };
     case 'useTrainedModel':
+      if (!canUseTrainedModel(s)) return s;
       return { ...s, useLoaded: false, prediction: null };
     case 'predictFileChosen':
       if (!canPredict(s)) return s;

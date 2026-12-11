@@ -13,8 +13,8 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
     <section class="step" aria-labelledby="step-training">
       <h2 id="step-training">Training</h2>
       <p class="hint">
-        The page is trying different settings for XGBoost and LightGBM and checking each one on rows it held back. You
-        can keep using the page while it works.
+        The page is trying different settings for XGBoost and LightGBM and checking each one on rows it held back.
+        This runs in the background; the page stays responsive and you can stop at any time.
       </p>
       <div class="progress-row">
         {/* Remounted when switching to indeterminate: removing `value` from a live element would leave it at 0. */}

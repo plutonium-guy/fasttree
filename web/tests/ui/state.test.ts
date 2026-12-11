@@ -4,7 +4,9 @@ import {
   canPredict,
   canStop,
   canTrain,
+  canUseTrainedModel,
   featureChoices,
+  featureKind,
   formatNumber,
   initialState,
   leaderboard,
@@ -135,6 +137,69 @@ describe('feature columns', () => {
   it('a skip column the person checks is used as categorical', () => {
     const s = reduce(ready(), { type: 'featureToggled', name: 'id', checked: true });
     expect(featureChoices(s)).toContainEqual({ name: 'id', kind: 'categorical' });
+  });
+
+  describe('choosing number or category', () => {
+    const KIND_COLUMNS: ColumnInfo[] = [
+      col('id', 'skip', true), col('rooms', 'categorical', true), col('size', 'numeric'), col('city', 'categorical'),
+      col('note', 'skip'), col('price', 'numeric'),
+    ];
+    const kindsReady = (): AppState => run(
+      initialState,
+      { type: 'csvChosen', file: csvFile },
+      { type: 'csvLoaded', headers: KIND_COLUMNS.map((c) => c.name), rows: 600, columns: KIND_COLUMNS, warning: null },
+      { type: 'targetChosen', target: 'price' },
+      { type: 'taskDetected', detection: regression },
+    );
+    const kindOf = (s: AppState, name: string) => featureChoices(s).find((f) => f.name === name)?.kind;
+
+    it('defaults to the detected kind', () => {
+      const s = kindsReady();
+      expect(featureKind(s, KIND_COLUMNS[1]!)).toBe('categorical');
+      expect(featureKind(s, KIND_COLUMNS[2]!)).toBe('numeric');
+      expect(featureKind(s, KIND_COLUMNS[0]!)).toBe('categorical');
+    });
+
+    it('a whole-number column detected as a category can be used as a number', () => {
+      const s = reduce(kindsReady(), { type: 'kindChosen', name: 'rooms', kind: 'numeric' });
+      expect(kindOf(s, 'rooms')).toBe('numeric');
+      expect(s.outbox).toEqual([]);
+      expect(kindOf(reduce(s, { type: 'kindChosen', name: 'rooms', kind: 'categorical' }), 'rooms')).toBe('categorical');
+    });
+
+    it('a number column can be used as a category', () => {
+      expect(kindOf(reduce(kindsReady(), { type: 'kindChosen', name: 'size', kind: 'categorical' }), 'size')).toBe('categorical');
+    });
+
+    it('a column that cannot be read as numbers cannot be made a number', () => {
+      const s = reduce(kindsReady(), { type: 'kindChosen', name: 'city', kind: 'numeric' });
+      expect(kindOf(s, 'city')).toBe('categorical');
+      const note = run(kindsReady(), { type: 'featureToggled', name: 'note', checked: true }, { type: 'kindChosen', name: 'note', kind: 'numeric' });
+      expect(kindOf(note, 'note')).toBe('categorical');
+    });
+
+    it('a not-used column the person ticks is a category unless changed', () => {
+      let s = reduce(kindsReady(), { type: 'featureToggled', name: 'id', checked: true });
+      expect(kindOf(s, 'id')).toBe('categorical');
+      s = reduce(s, { type: 'kindChosen', name: 'id', kind: 'numeric' });
+      expect(kindOf(s, 'id')).toBe('numeric');
+    });
+
+    it('the chosen kind is sent with the training request', () => {
+      const s = run(kindsReady(), { type: 'kindChosen', name: 'rooms', kind: 'numeric' }, { type: 'trainPressed' });
+      const req = s.outbox[0];
+      if (req?.type !== 'train') throw new Error('no train request');
+      expect(req.features).toContainEqual({ name: 'rooms', kind: 'numeric' });
+    });
+
+    it('is ignored during training and for unknown columns, and reset by a new file', () => {
+      let s = run(kindsReady(), { type: 'trainPressed' }, { type: 'kindChosen', name: 'rooms', kind: 'numeric' });
+      expect(s.kinds).toEqual({});
+      s = reduce(kindsReady(), { type: 'kindChosen', name: 'nope', kind: 'numeric' });
+      expect(s.kinds).toEqual({});
+      s = run(kindsReady(), { type: 'kindChosen', name: 'rooms', kind: 'numeric' }, { type: 'csvChosen', file: csvFile });
+      expect(s.kinds).toEqual({});
+    });
   });
 
   it('a former target becomes a feature again with its own checkbox state', () => {
@@ -271,7 +336,7 @@ describe('stopping', () => {
 
   it('Stop during tuning sends cancel once and shows "Stopping…" until a result arrives', () => {
     let s = reduce(training(), { type: 'stopPressed' });
-    expect(s.outbox).toEqual([{ type: 'cancel' }]);
+    expect(s.outbox).toEqual([{ type: 'cancel', phase: 'tuning' }]);
     expect(progressView(s)?.label).toBe('Stopping…');
     expect(canStop(s)).toBe(false);
     s = reduce(s, { type: 'stopPressed' });
@@ -288,8 +353,21 @@ describe('stopping', () => {
     s = reduce(s, { type: 'progress', progress: { phase: 'finishing', trial: 2, engine: 'xgboost', bestByEngine: {}, msLeft: 0 } });
     expect(canStop(s)).toBe(true);
     s = reduce(s, { type: 'stopPressed' });
-    expect(s.outbox).toEqual([{ type: 'cancel' }]);
+    expect(s.outbox).toEqual([{ type: 'cancel', phase: 'finishing' }]);
     expect(canStop(s)).toBe(false);
+  });
+
+  it('Stop before any progress is a stop of the search', () => {
+    const s = run(ready(), { type: 'trainPressed' }, { type: 'stopPressed' });
+    expect(s.outbox).toEqual([{ type: 'cancel', phase: 'tuning' }]);
+  });
+
+  it('Stop first pressed during finishing sends the finishing phase', () => {
+    const s = run(training(), {
+      type: 'progress', progress: { phase: 'finishing', trial: 2, engine: 'xgboost', bestByEngine: {}, msLeft: 0 },
+    }, { type: 'stopPressed' });
+    expect(s.outbox).toEqual([{ type: 'cancel', phase: 'finishing' }]);
+    expect(s.training?.stoppedIn).toBe('finishing');
   });
 
   it('cancelled returns to the columns step with the choices kept and no results', () => {
@@ -333,6 +411,17 @@ describe('errors', () => {
     const msg = 'It has been restarted; load your CSV again.';
     const s = reduce(ready(), { type: 'error', message: msg, fatal: true });
     expect(s.error).toBe(msg);
+  });
+
+  it('a fatal error that says to reload the page is shown as it is', () => {
+    const msg = 'The page could not start its background worker. Reload the page.';
+    expect(reduce(ready(), { type: 'error', message: msg, fatal: true }).error).toBe(msg);
+  });
+
+  it('a model file that cannot be read shows an error', () => {
+    const s = reduce(ready(), { type: 'modelFileUnreadable' });
+    expect(s.error).toBe('That file could not be read.');
+    expect(s.busy).toBeNull();
   });
 
   it('a fatal error also forgets trained and loaded models', () => {
@@ -384,6 +473,20 @@ describe('predict', () => {
     expect(s.outbox).toEqual([{ type: 'predict', modelIndex: 0, file: newCsv }]);
   });
 
+  it('ignores switching back to the trained model while a prediction runs', () => {
+    let s = run(ready(), { type: 'trainPressed' }, trained, { type: 'modelFileChosen', name: 'm', text: '{}' }, {
+      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'],
+    }, { type: 'predictFileChosen', file: newCsv });
+    expect(s.busy).toBe('predict');
+    s = reduce(s, { type: 'useTrainedModel' });
+    expect(s.useLoaded).toBe(true);
+    expect(canUseTrainedModel(s)).toBe(false);
+    s = reduce(s, { type: 'predicted', result: { csv: 'a\n1', rows: 1, unseenCategories: 0, unparsedNumbers: 0, probabilityOf: null } });
+    expect(canUseTrainedModel(s)).toBe(true);
+    s = reduce(s, { type: 'useTrainedModel' });
+    expect(s.useLoaded).toBe(false);
+  });
+
   it('a new training switches predictions back to the newly trained model', () => {
     const s = run(initialState, { type: 'modelFileChosen', name: 'm', text: '{}' }, {
       type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'],
@@ -404,7 +507,7 @@ describe('predict', () => {
   });
 
   it('stores the prediction result', () => {
-    const r = { csv: 'a\n1', rows: 1, unseenCategories: 1, unparsedNumbers: 0 };
+    const r = { csv: 'a\n1', rows: 1, unseenCategories: 1, unparsedNumbers: 0, probabilityOf: 'yes' };
     const s = run(ready(), { type: 'trainPressed' }, trained, { type: 'predictFileChosen', file: newCsv }, { type: 'predicted', result: r });
     expect(s.prediction).toEqual(r);
     expect(s.busy).toBeNull();

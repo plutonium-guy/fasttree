@@ -270,6 +270,13 @@ fieldset {
   word-break: break-word;
 }
 
+.column-kind {
+  grid-column: 2;
+  justify-self: start;
+  font-size: 0.82rem;
+  margin: 0.15rem 0 0.25rem;
+}
+
 .column-reason {
   grid-column: 2;
   margin: 0;

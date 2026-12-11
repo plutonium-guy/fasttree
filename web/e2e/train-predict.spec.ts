@@ -44,6 +44,11 @@ test('trains XGBoost and LightGBM on Quick while the page stays responsive', asy
   await chooseTarget(page, 'price', 'regression', 'quick');
   await expect(columnCheckbox(page, 'id')).not.toBeChecked();
   for (const c of ['size', 'rooms', 'city']) await expect(columnCheckbox(page, c)).toBeChecked();
+  // rooms (1–6) is guessed to be a category; use it as a number instead. city cannot be a number.
+  await expect(byId(page, 'kind-rooms')).toHaveValue('categorical');
+  await byId(page, 'kind-rooms').selectOption('numeric');
+  await expect(byId(page, 'kind-rooms')).toHaveValue('numeric');
+  await expect(byId(page, 'kind-city')).toBeDisabled();
 
   await byId(page, 'train-button').click();
   await expect(byId(page, 'progress')).toBeVisible();
@@ -96,6 +101,8 @@ test('downloads the model file and the raw model', async () => {
   expect(parsed.formatVersion).toBe(1);
   expect(parsed.engine).toBe(engine);
   expect(parsed.engineVersion).toBe(engine === 'xgboost' ? '3.4.2' : '4.7.0');
+  const features = (parsed.schema as { features: { name: string; kind: string }[] }).features;
+  expect(features.find((f) => f.name === 'rooms')?.kind).toBe('numeric');
   modelFile = model;
 
   const raw = await download(page, best.getByTestId('download-raw'));
