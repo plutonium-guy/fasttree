@@ -1,0 +1,10 @@
+# upstream sources and build output from the throwaway spike
+spike/xgboost/
+spike/lightgbm/
+spike/build-*/
+spike/lgb-*/
+spike/obj/
+spike/out/
+node_modules/
+dist/
+.DS_Store
