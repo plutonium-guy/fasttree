@@ -1,7 +1,7 @@
 import { modelFileName, rawModelDownload } from '../model/modelFile';
 import { SPACES } from '../tuner/spaces';
 import { downloadText } from './download';
-import { engineLabel, formatNumber, leaderboard, topImportance, type AppState } from './state';
+import { formatNumber, knownEngineLabel, leaderboard, topImportance, type AppState } from './state';
 
 export function Leaderboard({ state }: { state: AppState }) {
   const rows = leaderboard(state);
@@ -115,7 +115,7 @@ export function Advanced({ state }: { state: AppState }) {
         const r = state.results.find((x) => x.engine === engine);
         return (
           <div key={engine} class="advanced-engine">
-            <h3>{r ? engineLabel(engine, r.version) : engineLabel(engine)}</h3>
+            <h3>{knownEngineLabel(state, engine)}</h3>
             <table>
               <thead>
                 <tr>

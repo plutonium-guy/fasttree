@@ -64,6 +64,8 @@ export interface AppState {
   useLoaded: boolean;
   prediction: PredictionResult | null;
   error: string | null;
+  /** Engine versions learned from results or model files; a fact of this build, kept for the whole session. */
+  versions: Partial<Record<EngineName, string>>;
   /** Requests produced by the last transition only. */
   outbox: Request[];
 }
@@ -89,10 +91,16 @@ export const initialState: AppState = {
   useLoaded: false,
   prediction: null,
   error: null,
+  versions: {},
   outbox: [],
 };
 
 const ENGINE_NAMES: Record<EngineName, string> = { xgboost: 'XGBoost', lightgbm: 'LightGBM' };
+
+/** The engine's name with its version once one is known in this session. */
+export function knownEngineLabel(s: AppState, engine: EngineName): string {
+  return engineLabel(engine, s.versions[engine]);
+}
 
 export function engineLabel(engine: EngineName, version?: string): string {
   return version ? `${ENGINE_NAMES[engine]} ${version}` : ENGINE_NAMES[engine];
@@ -175,7 +183,7 @@ export function progressView(s: AppState): ProgressView | null {
     percent,
     label,
     trial: t.trial,
-    engine: t.engine ? engineLabel(t.engine) : null,
+    engine: t.engine ? knownEngineLabel(s, t.engine) : null,
     metric: metricName(t.task),
     best: t.best === null ? null : formatNumber(t.best),
   };
@@ -267,6 +275,7 @@ function onResponse(s: AppState, r: Response): AppState {
         models: r.models,
         resultTask: s.training?.task ?? r.models[0]?.schema.task ?? null,
         droppedRows: r.droppedRows,
+        versions: { ...s.versions, ...Object.fromEntries(r.results.map((x) => [x.engine, x.version])) },
         useLoaded: false,
         notice: stopped ? 'Training was stopped early. These are the best models found so far.' : null,
       };
@@ -284,6 +293,7 @@ function onResponse(s: AppState, r: Response): AppState {
           features: r.features,
         },
         pendingModelName: null,
+        versions: { ...s.versions, [r.engine]: r.version },
         useLoaded: true,
         prediction: null,
       };
@@ -293,7 +303,7 @@ function onResponse(s: AppState, r: Response): AppState {
       if (r.fatal) {
         // The worker was restarted and holds nothing: forget everything it held.
         const error = RELOAD.test(r.message) ? r.message : `${r.message} Everything was cleared, so please load your CSV file again.`;
-        return { ...initialState, effort: s.effort, error };
+        return { ...initialState, effort: s.effort, versions: s.versions, error };
       }
       return {
         ...s,

@@ -447,3 +447,32 @@ describe('display helpers', () => {
     expect(leaderboard(s)[0]?.extras).toEqual([{ label: 'Accuracy', value: '0.9' }, { label: 'AUC', value: '0.95' }]);
   });
 });
+
+describe('engine versions', () => {
+  it('names engines without versions only before any version is known', () => {
+    const s = run(ready(), { type: 'trainPressed' }, {
+      type: 'progress', progress: { phase: 'tuning', trial: 1, engine: 'xgboost', bestByEngine: {}, msLeft: 1 },
+    });
+    expect(progressView(s)?.engine).toBe('XGBoost');
+    expect(s.versions).toEqual({});
+  });
+
+  it('remembers versions from results and shows them in a later run and after a fatal error', () => {
+    let s = run(ready(), { type: 'trainPressed' }, trained);
+    expect(s.versions).toEqual({ lightgbm: '4.7.0', xgboost: '3.4.2' });
+    s = run(s, { type: 'trainPressed' }, {
+      type: 'progress', progress: { phase: 'tuning', trial: 1, engine: 'xgboost', bestByEngine: {}, msLeft: 1 },
+    });
+    expect(progressView(s)?.engine).toBe('XGBoost 3.4.2');
+    expect(s.versions.lightgbm).toBe('4.7.0');
+    s = reduce(s, { type: 'error', message: 'boom', fatal: true });
+    expect(s.versions).toEqual({ lightgbm: '4.7.0', xgboost: '3.4.2' });
+  });
+
+  it('learns a version from a loaded model file', () => {
+    const s = run(initialState, { type: 'modelFileChosen', name: 'm', text: '{}' }, {
+      type: 'modelLoaded', engine: 'lightgbm', version: '4.7.0', target: 'price', features: ['size'],
+    });
+    expect(s.versions).toEqual({ lightgbm: '4.7.0' });
+  });
+});

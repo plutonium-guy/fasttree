@@ -16,18 +16,23 @@ export function App() {
   const client = useRef<WorkerClient | null>(null);
 
   // Reduce against the latest state (not the last render's), then send what the transition asks for.
-  const dispatch = useCallback((e: UiEvent | Response) => {
+  // The client is created on first need as well as in the effect below: effects run after paint,
+  // and a request sent before then (a very quick first upload) must not be dropped.
+  const dispatch = useCallback(function dispatch(e: UiEvent | Response) {
     const next = reduce(current.current, e);
     current.current = next;
-    for (const r of next.outbox) client.current?.send(r);
+    for (const r of next.outbox) {
+      client.current ??= new WorkerClient(dispatch);
+      client.current.send(r);
+    }
     setState(next);
   }, []);
 
   useEffect(() => {
-    const c = new WorkerClient(dispatch);
-    client.current = c;
+    // Start the worker early so it is warm by the time the person picks a file.
+    client.current ??= new WorkerClient(dispatch);
     return () => {
-      c.dispose();
+      client.current?.dispose();
       client.current = null;
     };
   }, [dispatch]);
