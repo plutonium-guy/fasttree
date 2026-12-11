@@ -93,6 +93,19 @@ describe('detectTask', () => {
     expect(r.alternatives).toEqual(['regression']);
     expect(r.classLabels).toEqual(['1', '2', '3', '4', '5']);
   });
+  it('keeps raw label text', () => {
+    const r = ok(detectTask(gen((i) => ['1.0', '2.0', '3.0'][i % 3]!)));
+    expect(r.classLabels).toEqual(['1.0', '2.0', '3.0']);
+  });
+  it('orders numeric labels numerically', () => {
+    const r = ok(detectTask(gen((i) => ['10', '9', '2'][i % 3]!)));
+    expect(r.classLabels).toEqual(['2', '9', '10']);
+  });
+  it('96% one value plus junk errors', () => {
+    const r = detectTask(gen((i) => (i < 40 ? 'x' : '1')));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/only one/);
+  });
   it('11 whole numbers regression', () => {
     const r = ok(detectTask(gen((i) => String(i % 11))));
     expect(r.task).toBe('regression');

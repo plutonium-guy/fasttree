@@ -25,6 +25,27 @@ export function parseNumber(cell: string): number {
   return Number.isFinite(v) ? v : NaN;
 }
 
+interface NumericProfile {
+  numeric: number;
+  whole: boolean;
+  /** distinct numeric value -> first-seen trimmed raw text */
+  texts: Map<number, string>;
+}
+
+function profileNumeric(present: string[]): NumericProfile {
+  let numeric = 0;
+  let whole = true;
+  const texts = new Map<number, string>();
+  for (const s of present) {
+    const v = parseNumber(s);
+    if (Number.isNaN(v)) continue;
+    numeric++;
+    if (!texts.has(v)) texts.set(v, s);
+    if (!Number.isInteger(v)) whole = false;
+  }
+  return { numeric, whole, texts };
+}
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}([T ].*)?$/;
 
 export function detectColumns(t: Table): ColumnInfo[] {
@@ -44,19 +65,9 @@ export function detectColumns(t: Table): ColumnInfo[] {
     for (const s of present) if (DATE_RE.test(s)) dates++;
     if (dates >= 0.9 * present.length) return mk('skip', 'date: dates are not used as features');
 
-    let numeric = 0;
-    let whole = true;
-    const nums = new Set<number>();
-    for (const s of present) {
-      const v = parseNumber(s);
-      if (!Number.isNaN(v)) {
-        numeric++;
-        nums.add(v);
-        if (!Number.isInteger(v)) whole = false;
-      }
-    }
+    const { numeric, whole, texts } = profileNumeric(present);
     if (numeric >= 0.95 * present.length) {
-      if (whole && nums.size <= 10) return mk('categorical', 'whole numbers with few distinct values are treated as categories');
+      if (whole && texts.size <= 10) return mk('categorical', 'whole numbers with few distinct values are treated as categories');
       return mk('numeric', 'numbers');
     }
 
@@ -82,25 +93,20 @@ export function detectTask(targetCells: string[]): TaskDetection {
     return { ok: false, error: 'The target column has only one distinct value, so there is nothing to predict.' };
   }
 
-  let numeric = 0;
-  let whole = true;
-  const nums = new Set<number>();
-  for (const s of present) {
-    const v = parseNumber(s);
-    if (!Number.isNaN(v)) {
-      numeric++;
-      nums.add(v);
-      if (!Number.isInteger(v)) whole = false;
-    }
-  }
+  const { numeric, whole, texts } = profileNumeric(present);
   if (numeric >= 0.95 * present.length) {
-    if (whole && nums.size <= 10) {
-      const sorted = [...nums].sort((a, b) => a - b).map(String);
+    if (texts.size < 2) {
+      return { ok: false, error: 'The target column has only one distinct numeric value, so there is nothing to predict.' };
+    }
+    if (whole && texts.size <= 10) {
+      const classLabels = [...texts.entries()]
+        .sort((x, y) => x[0] - y[0] || (x[1] < y[1] ? -1 : 1))
+        .map(([, t]) => t);
       return {
         ok: true,
-        task: nums.size === 2 ? 'binary' : 'multiclass',
+        task: texts.size === 2 ? 'binary' : 'multiclass',
         alternatives: ['regression'],
-        classLabels: sorted,
+        classLabels,
       };
     }
     return { ok: true, task: 'regression', alternatives: [], classLabels: [] };
