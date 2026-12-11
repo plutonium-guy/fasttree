@@ -9,12 +9,42 @@ extern "C" {
 #endif
 
 enum { FT_XGBOOST = 0, FT_LIGHTGBM = 1 };
+typedef struct FtDataset FtDataset;
+typedef struct FtBooster FtBooster;
 
-/* Message of the most recent failed call; "" if none. */
+/* Message of the most recent failed call on this thread; "" if none. */
 const char* ft_last_error(void);
 
 /* Library version of the engine, e.g. "3.4.2"; NULL (and ft_last_error set) for an unknown engine. */
 const char* ft_engine_version(int engine);
+
+/* data: row-major rows*cols float32, NaN = missing. labels may be NULL (predict-only).
+   cat_idx: column indexes holding integer category codes. reference: the training
+   dataset when creating a validation dataset (NULL otherwise). The shim copies what it needs;
+   the caller may free data/labels after the call returns.
+   A dataset may be freed while a booster still uses it: the booster keeps what it needs. */
+int ft_dataset_create(int engine, const float* data, int rows, int cols,
+                      const float* labels, const int* cat_idx, int n_cat,
+                      const FtDataset* reference, FtDataset** out);
+void ft_dataset_free(FtDataset*);
+
+/* params: "key=value" pairs separated by '\n', in the engine's own parameter names.
+   train must have labels. */
+int ft_booster_create(int engine, const FtDataset* train, const char* params, FtBooster** out);
+int ft_booster_set_valid(FtBooster*, const FtDataset* valid);
+int ft_booster_update(FtBooster*);                       /* one boosting round */
+int ft_booster_eval(FtBooster*, double* out);            /* first eval metric on the valid set */
+int ft_booster_num_outputs(const FtBooster*, int* out);  /* 1, or number of classes */
+/* num_iteration: 0 = all rounds. out: rows*num_outputs doubles, row-major.
+   Regression: value. Binary: P(class 1). Multiclass: one probability per class. */
+int ft_booster_predict(FtBooster*, const FtDataset* data, int num_iteration,
+                       double* out, int out_len);
+int ft_booster_importance_gain(FtBooster*, double* out, int cols);
+/* Native model text: XGBoost JSON / LightGBM text. Pointer valid until next call on this booster. */
+int ft_booster_save(FtBooster*, const char** out, int* out_len);
+/* A loaded booster can predict, report importance and save; it cannot train or evaluate. */
+int ft_booster_load(int engine, const char* buf, int len, FtBooster** out);
+void ft_booster_free(FtBooster*);
 
 #ifdef __cplusplus
 }

@@ -15,6 +15,14 @@ if(EMSCRIPTEN)
   set(FT_WASM_FLAGS "-fwasm-exceptions -msimd128")
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${FT_WASM_FLAGS}")
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${FT_WASM_FLAGS}")
+else()
+  # Native builds are the parity reference for the WASM build. WebAssembly has
+  # no fused multiply-add (it would need relaxed SIMD, which we never enable),
+  # but native clang fuses a*b+c by default on arm64 (-ffp-contract=on), which
+  # moved LightGBM regression predictions by ~1e-7 and XGBoost by ~4e-6 versus
+  # WASM. Turning contraction off makes native evaluate the same IEEE operations
+  # the WASM build does (LightGBM then matches byte for byte).
+  add_compile_options(-ffp-contract=off)
 endif()
 
 # ---- upstream libraries (pinned submodules, never edited) -------------------
@@ -61,6 +69,18 @@ if(EMSCRIPTEN)
     _free
     _ft_last_error
     _ft_engine_version
+    _ft_dataset_create
+    _ft_dataset_free
+    _ft_booster_create
+    _ft_booster_set_valid
+    _ft_booster_update
+    _ft_booster_eval
+    _ft_booster_num_outputs
+    _ft_booster_predict
+    _ft_booster_importance_gain
+    _ft_booster_save
+    _ft_booster_load
+    _ft_booster_free
   )
   set(FT_EXPORTED_RUNTIME_METHODS
     HEAPU8 HEAP32 HEAPF32 HEAPF64 UTF8ToString stringToNewUTF8 lengthBytesUTF8)
@@ -82,5 +102,22 @@ if(EMSCRIPTEN)
     -sMAXIMUM_MEMORY=4GB
     "-sEXPORTED_RUNTIME_METHODS=${FT_EXPORTED_RUNTIME_METHODS_CSV}"
     "-sEXPORTED_FUNCTIONS=${FT_EXPORTED_FUNCTIONS_CSV}"
+  )
+endif()
+
+# ---- parity test program (native, and a Node-runnable WASM program) ------------
+add_executable(ft_parity ${CMAKE_CURRENT_SOURCE_DIR}/test/parity.cc)
+target_link_libraries(ft_parity PRIVATE ftshim)
+if(EMSCRIPTEN)
+  # Same code-generation flags as the fasttree module, so the test exercises
+  # the code the browser runs.
+  set_target_properties(ft_parity PROPERTIES SUFFIX ".js")
+  target_link_options(ft_parity PRIVATE
+    -fwasm-exceptions
+    -msimd128
+    -O3
+    -sENVIRONMENT=node
+    -sALLOW_MEMORY_GROWTH
+    -sMAXIMUM_MEMORY=4GB
   )
 endif()

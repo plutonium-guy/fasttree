@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the fasttree engine.
-#   engine/build.sh wasm    -> engine/build-wasm/, copies fasttree.js + fasttree.wasm to web/src/engine/gen/
-#   engine/build.sh native  -> engine/build-native/
+#   engine/build.sh wasm    -> engine/build-wasm/ (fasttree + ft_parity.js),
+#                              copies fasttree.js + fasttree.wasm to web/src/engine/gen/
+#   engine/build.sh native  -> engine/build-native/ (ftshim + ft_parity)
 set -euo pipefail
 
 ENGINE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,7 +20,7 @@ case "$1" in
   wasm)
     BUILD_DIR="$ENGINE_DIR/build-wasm"
     emcmake cmake -G Ninja -S "$ENGINE_DIR" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
-    cmake --build "$BUILD_DIR" --target fasttree
+    cmake --build "$BUILD_DIR" --target fasttree ft_parity
     mkdir -p "$GEN_DIR"
     cp "$BUILD_DIR/fasttree.js" "$BUILD_DIR/fasttree.wasm" "$GEN_DIR/"
     echo "wrote $GEN_DIR/fasttree.js and fasttree.wasm"
