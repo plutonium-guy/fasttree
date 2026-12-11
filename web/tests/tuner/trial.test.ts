@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { prepareData, runTrial, type TrialControl } from '../../src/tuner/trial';
+import { prepareData, runTrial, YIELD_INTERVAL_MS, type TrialControl } from '../../src/tuner/trial';
 import { EngineError } from '../../src/engine/types';
 import { DEFAULTS, engineParams } from '../../src/tuner/spaces';
 import type { FinishedTrial } from '../../src/tuner/tpe';
@@ -24,7 +24,7 @@ function setup(opts: FakeOptions = {}) {
   return { fake, data };
 }
 const ctl = (fake: FakeEngine, over: Partial<TrialControl> = {}): TrialControl => ({
-  deadline: Infinity, now: fake.now, cancelled: () => false, ...over,
+  deadline: Infinity, now: fake.now, cancelled: () => false, yieldToEvents: async () => {}, ...over,
 });
 const P = DEFAULTS.xgboost;
 
@@ -45,11 +45,11 @@ describe('prepareData', () => {
 });
 
 describe('runTrial', () => {
-  it('advances folds in lockstep; value is the min fold-mean; stops 50 rounds after the best', () => {
+  it('advances folds in lockstep; value is the min fold-mean; stops 50 rounds after the best', async () => {
     // fold0 (r-4)^2+1, fold1 (r-6)^2+1 -> mean minimal at r=5 with value 2
     const { fake, data } = setup({ curve: (c) => (c.fold === 0 ? (c.round - 4) ** 2 : (c.round - 6) ** 2) + 1 });
     const rounds: number[] = [];
-    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake, { onRound: (r) => rounds.push(r) }));
+    const out = await runTrial(fake, 'xgboost', data, P, [], ctl(fake, { onRound: (r) => rounds.push(r) }));
     expect(out.state).toBe('done');
     expect(out.bestRound).toBe(5);
     expect(out.value).toBe(2);
@@ -60,43 +60,43 @@ describe('runTrial', () => {
     expect(out.params).toEqual(P);
   });
 
-  it('does not count an equal value as an improvement', () => {
+  it('does not count an equal value as an improvement', async () => {
     const { fake, data } = setup({ curve: (c) => (c.round <= 30 ? 1 / c.round : 1 / 30) });
-    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake));
+    const out = await runTrial(fake, 'xgboost', data, P, [], ctl(fake));
     expect(out.bestRound).toBe(30);
     expect(out.curve).toHaveLength(80);
   });
 
-  it('hard-caps at 2,000 rounds', () => {
+  it('hard-caps at 2,000 rounds', async () => {
     const { fake, data } = setup();
-    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake));
+    const out = await runTrial(fake, 'xgboost', data, P, [], ctl(fake));
     expect(out.state).toBe('done');
     expect(out.bestRound).toBe(2000);
     expect(out.curve).toHaveLength(2000);
     expect(fake.boosters[0]!.rounds).toBe(2000);
   });
 
-  it('passes engineParams with the control seed to every fold booster', () => {
+  it('passes engineParams with the control seed to every fold booster', async () => {
     const { fake, data } = setup();
-    runTrial(fake, 'xgboost', data, P, [], ctl(fake, { seed: 7, deadline: 1 }));
+    await runTrial(fake, 'xgboost', data, P, [], ctl(fake, { seed: 7, deadline: 1 }));
     const want = engineParams('xgboost', 'regression', 0, P, 7);
     expect(fake.boosters.map((b) => b.params)).toEqual([want, want]);
   });
 
-  it("returns 'pruned' when the median pruner fires, freeing its boosters", () => {
+  it("returns 'pruned' when the median pruner fires, freeing its boosters", async () => {
     const history: FinishedTrial[] = Array.from({ length: 5 }, () => ({ params: {}, value: 1, curve: Array(20).fill(1) }));
     const { fake, data } = setup({ curve: () => 10 });
-    const out = runTrial(fake, 'xgboost', data, P, history, ctl(fake));
+    const out = await runTrial(fake, 'xgboost', data, P, history, ctl(fake));
     expect(out.state).toBe('pruned');
     expect(out.curve).toHaveLength(10);
     expect(out.value).toBe(10);
     expect(fake.boostersFreed).toBe(fake.boostersCreated);
   });
 
-  it("returns 'cut' with the best round so far when the deadline passes", () => {
+  it("returns 'cut' with the best round so far when the deadline passes", async () => {
     // 2 folds x 1 ms per update -> 2 ms per round; round 11 ends at t=22 >= 21
     const { fake, data } = setup({ curve: (c) => (c.round - 5) ** 2 });
-    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake, { deadline: 21 }));
+    const out = await runTrial(fake, 'xgboost', data, P, [], ctl(fake, { deadline: 21 }));
     expect(out.state).toBe('cut');
     expect(out.curve).toHaveLength(11);
     expect(out.bestRound).toBe(5);
@@ -104,20 +104,20 @@ describe('runTrial', () => {
     expect(fake.boostersFreed).toBe(2);
   });
 
-  it("returns 'cut' when cancelled", () => {
+  it("returns 'cut' when cancelled", async () => {
     const { fake, data } = setup();
-    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake, { cancelled: () => fake.time >= 6 }));
+    const out = await runTrial(fake, 'xgboost', data, P, [], ctl(fake, { cancelled: () => fake.time >= 6 }));
     expect(out.state).toBe('cut');
     expect(out.bestRound).toBe(3);
     expect(fake.boostersFreed).toBe(2);
   });
 
-  it('scores come from predict(valid, bestRound) per fold, averaged', () => {
+  it('scores come from predict(valid, bestRound) per fold, averaged', async () => {
     const { fake, data } = setup({
       curve: (c) => (c.round - 3) ** 2,
       predict: (c) => Float64Array.from(c.y!, (v) => v + c.fold + 1), // MAE 1 on fold 0, 2 on fold 1
     });
-    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake));
+    const out = await runTrial(fake, 'xgboost', data, P, [], ctl(fake));
     expect(out.bestRound).toBe(3);
     expect(out.scores.tuning).toBe(out.value);
     expect(out.scores.mae).toBeCloseTo(1.5, 12);
@@ -128,14 +128,14 @@ describe('runTrial', () => {
     }
   });
 
-  it('throws EngineError on a non-finite metric and frees its boosters', () => {
+  it('throws EngineError on a non-finite metric and frees its boosters', async () => {
     const { fake, data } = setup({ curve: (c) => (c.round === 4 ? NaN : 1) });
-    expect(() => runTrial(fake, 'xgboost', data, P, [], ctl(fake))).toThrow(EngineError);
+    await expect(runTrial(fake, 'xgboost', data, P, [], ctl(fake))).rejects.toThrow(EngineError);
     expect(fake.boostersCreated).toBe(2);
     expect(fake.boostersFreed).toBe(2);
   });
 
-  it('frees boosters already created when a later createBooster throws', () => {
+  it('frees boosters already created when a later createBooster throws', async () => {
     const fake = new FakeEngine();
     const data = prepareData(fake, 'xgboost', enc, folds, 'regression', 0);
     const orig = fake.createBooster.bind(fake);
@@ -144,7 +144,33 @@ describe('runTrial', () => {
       if (++n === 2) throw new EngineError('boom');
       return orig(...a);
     };
-    expect(() => runTrial(fake, 'xgboost', data, P, [], ctl(fake))).toThrow('boom');
+    await expect(runTrial(fake, 'xgboost', data, P, [], ctl(fake))).rejects.toThrow('boom');
     expect(fake.boostersFreed).toBe(fake.boostersCreated);
+  });
+
+  it(`awaits yieldToEvents once every ${YIELD_INTERVAL_MS} ms of training`, async () => {
+    expect(YIELD_INTERVAL_MS).toBe(50);
+    // 2 folds x 5 ms = 10 ms per round; deadline 300 -> 30 rounds; yields after rounds 5, 10, ..., 30
+    const { fake, data } = setup({ msPerUpdate: 5 });
+    const at: number[] = [];
+    const out = await runTrial(fake, 'xgboost', data, P, [], ctl(fake, {
+      deadline: 300,
+      yieldToEvents: async () => { at.push(fake.boosters[0]!.rounds); },
+    }));
+    expect(out.curve).toHaveLength(30);
+    expect(at).toEqual([5, 10, 15, 20, 25, 30]);
+  });
+
+  it("a cancel delivered during a yield ends the trial as 'cut' at that round", async () => {
+    const { fake, data } = setup({ msPerUpdate: 5 });
+    let cancel = false;
+    let yields = 0;
+    const out = await runTrial(fake, 'xgboost', data, P, [], ctl(fake, {
+      cancelled: () => cancel,
+      yieldToEvents: async () => { if (++yields === 2) cancel = true; },
+    }));
+    expect(out.state).toBe('cut');
+    expect(out.curve).toHaveLength(10);
+    expect(fake.boostersFreed).toBe(2);
   });
 });

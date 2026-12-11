@@ -268,4 +268,82 @@ describe('tune', () => {
     expect(a.results).toEqual(b.results);
     expect(a.fake.boosters.map((x) => x.params)).toEqual(b.fake.boosters.map((x) => x.params));
   });
+
+  it('reads the clock once per scheduling decision (clock advancing on every read)', async () => {
+    // sweep budgets so that, for some of them, a read lands exactly one ms before the deadline
+    for (let budgetMs = 2_000; budgetMs < 2_300; budgetMs++) {
+      const f = new FakeEngine({ curve: (c) => 0.5 + 0.001 * c.round });
+      const res = await tune(f, enc, 'regression', 0, {
+        effort: 'quick', seed: 42, now: () => ++f.time, cancelled: () => false, discard: () => false, budgetMs,
+        onProgress: () => {}, yieldToEvents: async () => {},
+      });
+      expect(res).toHaveLength(2);
+      expectAllFreed(f);
+    }
+  });
+
+  it("rejects with 'cancelled' when cancelled before any successful trial", async () => {
+    const f = new FakeEngine();
+    await expect(tune(f, enc, 'regression', 0, {
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => true, discard: () => false,
+      onProgress: () => {}, yieldToEvents: async () => {},
+    })).rejects.toThrow(/^cancelled$/);
+    expectAllFreed(f);
+
+    const g = new FakeEngine({ curve: () => NaN });
+    await expect(tune(g, enc, 'regression', 0, {
+      effort: 'quick', seed: 42, now: g.now, cancelled: () => g.time >= 5_000, discard: () => false,
+      onProgress: () => {}, yieldToEvents: async () => {},
+    })).rejects.toThrow(/^cancelled$/);
+    expectAllFreed(g);
+  });
+
+  it('a cancel delivered during a yield inside a trial cuts it at that round', async () => {
+    // 5 folds x 10 ms = 50 ms per round: a yield after every round
+    const f = new FakeEngine({ msPerUpdate: 10 });
+    let cancel = false;
+    const res = await tune(f, enc, 'regression', 0, {
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => cancel, discard: () => false,
+      onProgress: () => {},
+      yieldToEvents: async () => { if (f.boosters.length > 0 && f.boosters[0]!.rounds === 7) cancel = true; },
+    });
+    expect(res.map((r) => r.engine)).toEqual(['xgboost']);
+    expect(res[0]!.rounds).toBe(7);
+    expectAllFreed(f);
+  });
+
+  it("a discard delivered during a yield inside the refit rejects with 'cancelled'", async () => {
+    // refit booster: 10 ms per round -> yields every 5 rounds
+    const f = new FakeEngine({ msPerUpdate: 10 });
+    let discard = false;
+    await expect(tune(f, enc, 'regression', 0, {
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => false, discard: () => discard,
+      onProgress: () => {},
+      yieldToEvents: async () => {
+        const refit = f.boosters.find((b) => b.fold === FOLDS);
+        if (refit && refit.rounds === 5) discard = true;
+      },
+    })).rejects.toThrow(/^cancelled$/);
+    expect(f.boosters.filter((b) => b.fold === FOLDS)).toHaveLength(1);
+    expect(f.boosters.find((b) => b.fold === FOLDS)!.rounds).toBe(5);
+    expectAllFreed(f);
+  });
+
+  it('does not start a non-first trial when the yield before it crosses the deadline', async () => {
+    // 255 ms per trial; budget 10 s. Between trials 3 and 4, the yield jumps the clock to the deadline.
+    const f = new FakeEngine({ curve: (c) => 0.5 + 0.001 * c.round });
+    let trials = 0;
+    let jumped = false;
+    await tune(f, enc, 'regression', 0, {
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => false, discard: () => false, budgetMs: 10_000,
+      onProgress: (p) => { if (p.phase === 'tuning') trials = Math.max(trials, p.trial); },
+      yieldToEvents: async () => {
+        const between = f.boostersCreated === f.boostersFreed;
+        if (!jumped && between && trials === 3) { f.time = 10_000; jumped = true; }
+      },
+    });
+    expect(jumped).toBe(true);
+    expect(trials).toBe(3);
+    expectAllFreed(f);
+  });
 });

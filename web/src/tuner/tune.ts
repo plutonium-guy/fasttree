@@ -6,7 +6,7 @@ import type { Scores } from './metrics';
 import { Rng } from './rng';
 import { DEFAULTS, SPACES, engineParams, type Params } from './spaces';
 import { suggest, type FinishedTrial } from './tpe';
-import { prepareData, runTrial, type PreparedData, type TrialOutcome } from './trial';
+import { YIELD_INTERVAL_MS, prepareData, runTrial, type PreparedData, type TrialOutcome } from './trial';
 
 export const BUDGETS = { quick: 30_000, balanced: 120_000, thorough: 600_000 } as const;
 export type Effort = keyof typeof BUDGETS;
@@ -55,18 +55,23 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
   };
   let lastError = '';
   let trial = 0;
+  let stopped = false;
 
   const prepared: PreparedData[] = [];
   try {
     for (const s of states) prepared.push(prepareData(engine, s.name, e, folds, task, numClass));
     let leader: EngineState = states[0]!;
     for (;;) {
-      if (opts.cancelled()) break;
+      if (opts.cancelled()) {
+        stopped = true;
+        break;
+      }
       // An engine without any trial always gets its first one, so both engines appear in the result.
       const pending = states.find((s) => s.started === 0);
-      if (opts.now() >= deadline && !pending) break;
+      const pastDeadline = opts.now() >= deadline; // one clock read per decision
+      if (pastDeadline && !pending) break;
       let s: EngineState;
-      if (opts.now() >= deadline) s = pending!;
+      if (pastDeadline) s = pending!;
       else if (trial < WARMUP * states.length) s = states[trial % states.length]!;
       else {
         const slot = (trial - WARMUP * states.length) % BLOCK;
@@ -74,7 +79,12 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
         s = slot < LEADER_SLOTS ? leader : states.find((x) => x !== leader)!;
       }
       await opts.yieldToEvents();
-      if (opts.cancelled()) break;
+      if (opts.cancelled()) {
+        stopped = true;
+        break;
+      }
+      // The yield may have crossed the deadline: only a first trial may still start then.
+      if (s.started > 0 && opts.now() >= deadline) continue;
 
       trial++;
       const first = s.started === 0;
@@ -87,10 +97,11 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
       const params = first ? { ...DEFAULTS[s.name] } : suggest(SPACES[s.name], s.history, s.rng);
       let out: TrialOutcome;
       try {
-        out = runTrial(engine, s.name, prepared[states.indexOf(s)]!, params, s.history, {
+        out = await runTrial(engine, s.name, prepared[states.indexOf(s)]!, params, s.history, {
           deadline: first ? trialStart + budget / 4 : deadline,
           now: opts.now,
           cancelled: opts.cancelled,
+          yieldToEvents: opts.yieldToEvents,
           seed: opts.seed,
           onRound: (round) => {
             if (round % PROGRESS_EVERY === 0) progress();
@@ -110,6 +121,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
 
   const done = states.filter((s) => s.best);
   if (done.length === 0) {
+    if (stopped) throw new Error('cancelled');
     throw new Error(`No model could be trained.${lastError ? ` Last engine error: ${lastError}` : ''}`);
   }
   const results: EngineResult[] = [];
@@ -118,7 +130,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
     if (results.length > 0 && opts.discard()) throw new Error('cancelled'); // between engines
     opts.onProgress({ phase: 'finishing', trial, engine: s.name, bestByEngine: bestByEngine(), msLeft: 0 });
     await opts.yieldToEvents();
-    results.push(refit(engine, s, best, e, task, numClass, opts.seed, opts.discard));
+    results.push(await refit(engine, s, best, e, task, numClass, opts));
   }
   return results.sort((a, b) => a.scores.tuning - b.scores.tuning);
 }
@@ -132,17 +144,24 @@ function pickLeader(states: EngineState[]): EngineState {
   return leader;
 }
 
-function refit(engine: Engine, s: EngineState, best: TrialOutcome, e: Encoded, task: Task, numClass: number,
-               seed: number, discard: () => boolean): EngineResult {
+/** Trains the best trial's params on all rows; checks discard() before each round and after each yield. */
+async function refit(engine: Engine, s: EngineState, best: TrialOutcome, e: Encoded, task: Task, numClass: number,
+                     opts: TuneOptions): Promise<EngineResult> {
   let data: Dataset | null = null;
   let booster: Booster | null = null;
   try {
-    if (discard()) throw new Error('cancelled');
+    if (opts.discard()) throw new Error('cancelled');
+    let lastYield = opts.now();
     data = engine.createDataset(s.name, e.x, e.rows, e.cols, e.y, e.catIdx);
-    booster = engine.createBooster(s.name, data, engineParams(s.name, task, numClass, best.params, seed));
+    booster = engine.createBooster(s.name, data, engineParams(s.name, task, numClass, best.params, opts.seed));
     for (let r = 0; r < best.bestRound; r++) {
-      if (discard()) throw new Error('cancelled');
+      if (opts.discard()) throw new Error('cancelled');
       booster.update();
+      if (opts.now() - lastYield >= YIELD_INTERVAL_MS) {
+        await opts.yieldToEvents();
+        lastYield = opts.now();
+        if (opts.discard()) throw new Error('cancelled');
+      }
     }
     return {
       engine: s.name,

@@ -10,12 +10,16 @@ import type { FinishedTrial } from './tpe';
 const MAX_ROUNDS = 2000;
 const EARLY_STOP = 50;
 const DEFAULT_SEED = 42;
+/** Training time between yields to the event loop, so a stop message is seen promptly. */
+export const YIELD_INTERVAL_MS = 50;
 
 export interface TrialOutcome { params: Params; value: number; bestRound: number; curve: number[]; scores: Scores; state: 'done' | 'pruned' | 'cut'; }
 export interface TrialControl {
   deadline: number;
   now(): number;
   cancelled(): boolean;
+  /** Awaited after a round once YIELD_INTERVAL_MS have passed since the last yield. */
+  yieldToEvents(): Promise<void>;
   onRound?(round: number, value: number): void;
   /** Seed passed to the engine params. Default 42. */
   seed?: number;
@@ -57,8 +61,8 @@ export function prepareData(engine: Engine, name: EngineName, e: Encoded, folds:
  * best fold-mean validation metric over rounds (lower is better).
  * Throws EngineError if the engine fails or reports a non-finite metric.
  */
-export function runTrial(engine: Engine, name: EngineName, data: PreparedData, params: Params,
-                         history: FinishedTrial[], ctl: TrialControl): TrialOutcome {
+export async function runTrial(engine: Engine, name: EngineName, data: PreparedData, params: Params,
+                               history: FinishedTrial[], ctl: TrialControl): Promise<TrialOutcome> {
   const boosters: Booster[] = [];
   try {
     const p = engineParams(name, data.task, data.numClass, params, ctl.seed ?? DEFAULT_SEED);
@@ -71,6 +75,7 @@ export function runTrial(engine: Engine, name: EngineName, data: PreparedData, p
     let value = Infinity;
     let bestRound = 0;
     let state: TrialOutcome['state'] = 'done';
+    let lastYield = ctl.now();
     for (let round = 1; round <= MAX_ROUNDS; round++) {
       let sum = 0;
       for (const b of boosters) {
@@ -89,6 +94,10 @@ export function runTrial(engine: Engine, name: EngineName, data: PreparedData, p
       if (shouldPrune(history, round, mean)) {
         state = 'pruned';
         break;
+      }
+      if (ctl.now() - lastYield >= YIELD_INTERVAL_MS) {
+        await ctl.yieldToEvents();
+        lastYield = ctl.now();
       }
       if (round < MAX_ROUNDS && (ctl.now() >= ctl.deadline || ctl.cancelled())) {
         state = 'cut';
