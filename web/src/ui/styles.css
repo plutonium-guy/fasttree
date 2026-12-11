@@ -1162,3 +1162,24 @@ progress {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- Answers found, the grid of true against given answers, the cut-off ---------- */
+.check-table, .confusion { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.check-table th, .check-table td, .confusion th, .confusion td { padding: 0.35rem 0.6rem; text-align: right; border-bottom: 1px solid var(--line); }
+.check-table thead th, .confusion thead th { font-weight: 600; color: var(--muted); font-size: 0.9rem; }
+.check-table th[scope='row'], .confusion th[scope='row'] { text-align: left; font-weight: 600; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.check-table th:first-child { text-align: left; }
+.check-table .importance-track { display: inline-block; width: 5rem; margin-right: 0.5rem; vertical-align: middle; }
+.confusion-wrap { overflow-x: auto; margin-top: 1rem; }
+.confusion caption { caption-side: top; text-align: left; color: var(--muted); font-size: 0.9rem; padding-bottom: 0.35rem; }
+.confusion td.is-right { font-weight: 700; background: color-mix(in srgb, var(--action) 12%, transparent); }
+.confusion td.is-wrong { color: var(--ink); }
+.cutoff { margin-bottom: 1rem; padding: 0.9rem 1rem; border: 1px solid var(--line); border-radius: 10px; }
+.cutoff label { display: block; margin-bottom: 0.4rem; }
+.cutoff input[type='range'] { width: 100%; max-width: 28rem; accent-color: var(--action); }
+.cutoff p { margin: 0.5rem 0 0; }
+.chances { list-style: none; padding: 0; margin: 0.5rem 0 1rem; display: grid; gap: 0.3rem; max-width: 30rem; }
+.chances li { display: grid; grid-template-columns: minmax(6rem, 12rem) 1fr 3rem; gap: 0.6rem; align-items: center; }
+.chances li.is-given .chance-label { font-weight: 700; }
+.chance-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chance-value { text-align: right; font-variant-numeric: tabular-nums; }

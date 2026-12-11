@@ -7,6 +7,8 @@ import type { Engine } from '../engine/engine';
 import type { Schema } from '../data/encode';
 import type { Task } from '../types';
 import type { ModelFile } from './modelFile';
+import { labelNames } from './labels';
+import { openModel } from './open';
 
 export interface PredictionResult {
   csv: string;
@@ -49,8 +51,14 @@ export interface OneAnswer {
   task: Task;
   /** The predicted number (as text) or class label. */
   prediction: string;
-  /** Classes only: the chance the model gives its answer, 0..1. */
+  /** One answer out of two or several: the chance the model gives its answer, 0..1. */
   probability: number | null;
+  /** Several labels: every label with its chance, likeliest first; `prediction` lists the ones given. */
+  chances?: { label: string; chance: number; given: boolean }[];
+  /** Several labels: the label the reasons are about. */
+  reasonsFor?: string;
+  /** Two answers with a cut-off chosen by hand: the second answer, its chance, and the cut-off. */
+  cut?: { label: string; chance: number; from: number };
   /** Every feature, largest effect first. */
   reasons: Reason[];
   /** Features whose typed value the model cannot use (text it never saw, or not a number); it treats them as empty. */
@@ -59,20 +67,18 @@ export interface OneAnswer {
 
 /** Runs the model over encoded rows: predictions, and each row's reasons when asked. */
 function run(engine: Engine, m: ModelFile, enc: ReturnType<typeof encodeFeatures>, wantReasons: boolean) {
-  const expected = m.schema.task === 'multiclass' ? m.schema.classLabels.length : 1;
   const dataset = engine.createDataset(m.engine, enc.x, enc.rows, enc.cols, null, enc.catIdx);
   let raw: Float64Array;
   let contrib: Float64Array | null = null;
+  let expected: number;
   try {
-    const booster = engine.loadBooster(m.engine, m.nativeModel);
+    const model = openModel(engine, m);
     try {
-      if (booster.numOutputs() !== expected) {
-        throw new DataError('This model file does not match its own description of the data, so it cannot be used. Save the model again from fasttree and retry.');
-      }
-      raw = booster.predict(dataset);
-      if (wantReasons) contrib = booster.contrib(dataset);
+      expected = model.outputs;
+      raw = model.predict(dataset);
+      if (wantReasons) contrib = model.contrib(dataset);
     } finally {
-      booster.free();
+      model.free();
     }
   } finally {
     dataset.free();
@@ -83,9 +89,17 @@ function run(engine: Engine, m: ModelFile, enc: ReturnType<typeof encodeFeatures
   return { raw, contrib, expected };
 }
 
-/** The class a row was given: its index in the schema's labels. */
+/** The chance from which a two-answer model gives its second answer. */
+export const thresholdOf = (s: Schema): number => s.threshold ?? 0.5;
+/** The chance from which a label is given to a row. */
+const LABEL_FROM = 0.5;
+
+/**
+ * The class a row was given: its index in the schema's labels. Several labels: the label the
+ * model finds most likely (the one its reasons are given for).
+ */
 function predictedClass(s: Schema, raw: Float64Array, r: number, expected: number): number {
-  if (s.task === 'binary') return raw[r]! >= 0.5 ? 1 : 0;
+  if (s.task === 'binary') return raw[r]! >= thresholdOf(s) ? 1 : 0;
   let best = 0;
   for (let k = 1; k < expected; k++) if (raw[r * expected + k]! > raw[r * expected + best]!) best = k;
   return best;
@@ -94,7 +108,7 @@ function predictedClass(s: Schema, raw: Float64Array, r: number, expected: numbe
 /** One row's amounts per feature, signed towards the row's own answer. */
 function amountsOf(s: Schema, contrib: Float64Array, r: number, cols: number, expected: number, cls: number): number[] {
   const width = cols + 1; // the last entry of each group is the base value
-  const group = s.task === 'multiclass' ? cls : 0;
+  const group = s.task === 'multiclass' || s.task === 'multilabel' ? cls : 0;
   const start = (r * expected + group) * width;
   const sign = s.task === 'binary' && cls === 0 ? -1 : 1;
   return Array.from({ length: cols }, (_, c) => sign * (contrib[start + c] ?? 0));
@@ -133,8 +147,15 @@ export function predictOne(engine: Engine, m: ModelFile, values: Record<string, 
   if (s.task === 'regression') {
     return { task: s.task, prediction: formatValue(raw[0]!), probability: null, reasons, unusable };
   }
+  if (s.task === 'multilabel') {
+    const names = labelNames(s);
+    const chances = names.map((label, k) => ({ label, chance: raw[k]!, given: raw[k]! >= LABEL_FROM })).sort((a, b) => b.chance - a.chance);
+    const given = names.filter((_, k) => raw[k]! >= LABEL_FROM);
+    return { task: s.task, prediction: given.join(', '), probability: null, chances, reasonsFor: names[cls] ?? '', reasons, unusable };
+  }
   const p = s.task === 'binary' ? (cls === 1 ? raw[0]! : 1 - raw[0]!) : raw[cls]!;
-  return { task: s.task, prediction: s.classLabels[cls] ?? '', probability: p, reasons, unusable };
+  const cut = s.task === 'binary' && s.threshold !== undefined ? { cut: { label: s.classLabels[1] ?? '', chance: raw[0]!, from: s.threshold } } : {};
+  return { task: s.task, prediction: s.classLabels[cls] ?? '', probability: p, reasons, unusable, ...cut };
 }
 
 export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { reasons?: boolean } = {}): PredictionResult {
@@ -151,7 +172,24 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { rea
     added = ['prediction', 'probability'];
     for (let r = 0; r < enc.rows; r++) {
       const p = raw[r]!;
-      cells.push([(p >= 0.5 ? s.classLabels[1] : s.classLabels[0]) ?? '', formatProbability(p)]);
+      cells.push([(p >= thresholdOf(s) ? s.classLabels[1] : s.classLabels[0]) ?? '', formatProbability(p)]);
+    }
+  } else if (s.task === 'multilabel') {
+    const src = s.labelSource;
+    if (src?.kind === 'columns') {
+      // One answer column per predicted column, in that column's own words.
+      added = [...src.columns.map((c) => `prediction_${c}`), ...src.columns.map((c) => `probability_${c}`)];
+      for (let r = 0; r < enc.rows; r++) {
+        const p = Array.from({ length: expected }, (_, k) => raw[r * expected + k]!);
+        cells.push([...p.map((v, k) => src.values[k]?.[v >= LABEL_FROM ? 1 : 0] ?? ''), ...p.map(formatProbability)]);
+      }
+    } else {
+      const joiner = src?.kind === 'cell' ? src.separator : ';';
+      added = ['prediction', ...s.classLabels.map((l) => `probability_${l}`)];
+      for (let r = 0; r < enc.rows; r++) {
+        const p = Array.from({ length: expected }, (_, k) => raw[r * expected + k]!);
+        cells.push([s.classLabels.filter((_, k) => p[k]! >= LABEL_FROM).join(joiner), ...p.map(formatProbability)]);
+      }
     }
   } else {
     added = ['prediction', ...s.classLabels.map((l) => `probability_${l}`)];
@@ -169,7 +207,10 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { rea
   if (contrib) {
     added.push('why');
     for (let r = 0; r < enc.rows; r++) {
-      cells[r]!.push(reasonsCell(s, amountsOf(s, contrib, r, enc.cols, expected, predictedClass(s, raw, r, expected))));
+      const cls = predictedClass(s, raw, r, expected);
+      const why = reasonsCell(s, amountsOf(s, contrib, r, enc.cols, expected, cls));
+      // Several labels: the reasons are about the likeliest label, so name it.
+      cells[r]!.push(s.task === 'multilabel' && why !== '' ? `${s.classLabels[cls] ?? ''}: ${why}` : why);
     }
   }
   // The file's own columns go out exactly as they were written; columns made from dates are left out.

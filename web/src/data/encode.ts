@@ -1,6 +1,6 @@
 import type { Task } from '../types';
 import type { Table } from './csv';
-import { classLabelsOf, isMissing, parseNumber } from './detect';
+import { classLabelsOf, isMissing, labelsOfCell, parseNumber, severalLabels, usableLabels, MAX_LABELS, MIN_LABEL_ROWS } from './detect';
 import type { Reading } from './reading';
 
 export interface FeatureSpec {
@@ -17,8 +17,29 @@ export interface Schema {
   features: FeatureSpec[];
   /** How the training file's columns were read, so later files are read the same way. */
   reading?: Reading;
+  /** Two answers only: the chance from which the second answer is given. Absent means 0.5. */
+  threshold?: number;
+  /** Trained with rare answers weighted up, so its chances lean towards them. */
+  balanced?: boolean;
+  /**
+   * Several labels only: where the labels (`classLabels`) come from. `cell`: one column whose
+   * cells list a row's labels. `columns`: one yes/no column per label; `values` gives each
+   * column's [no, yes] text.
+   */
+  labelSource?: { kind: 'cell'; separator: string } | { kind: 'columns'; columns: string[]; values: [string, string][] };
 }
-export interface Encoded { x: Float32Array; y: Float32Array; rows: number; cols: number; catIdx: number[]; droppedRows: number; }
+/** One yes/no question of a several-labels task: 1 where the row has the label. */
+export interface LabelTarget { y: Float32Array; weights?: Float32Array }
+export interface Encoded {
+  x: Float32Array;
+  /** The answers. Several labels: the rarest label's, used only to split the rows fairly. */
+  y: Float32Array;
+  rows: number; cols: number; catIdx: number[]; droppedRows: number;
+  /** One weight per row, when rare answers are weighted up. */
+  weights?: Float32Array;
+  /** Several labels: one entry per label, in `classLabels` order. */
+  labels?: LabelTarget[];
+}
 
 export class DataError extends Error {
   /** Set when the error is about one class (split errors). */
@@ -46,12 +67,15 @@ export function buildSchema(
   target: string,
   task: Task,
   features: { name: string; kind: 'numeric' | 'categorical' }[],
+  /** Several labels from several yes/no columns: their names (the target among them). */
+  labelColumns?: string[],
 ): Schema {
   const targetCol = columnOf(t, target);
   if (!targetCol) throw new DataError(`The target column "${target}" is not in the table.`);
   if (features.length === 0) throw new DataError('Choose at least one feature column.');
+  const answers = new Set([target, ...(task === 'multilabel' ? (labelColumns ?? []) : [])]);
   const specs: FeatureSpec[] = features.map((f) => {
-    if (f.name === target) throw new DataError(`The target column "${target}" cannot also be a feature.`);
+    if (answers.has(f.name)) throw new DataError(`The column "${f.name}" is being predicted, so it cannot also be a feature.`);
     const col = columnOf(t, f.name);
     if (!col) throw new DataError(`The feature column "${f.name}" is not in the table.`);
     if (f.kind === 'numeric') {
@@ -65,9 +89,123 @@ export function buildSchema(
     for (const v of categories) if (typical === null || counts.get(v)! > counts.get(typical)!) typical = v;
     return { name: f.name, kind: 'categorical', categories, ...(typical === null ? {} : { typical }) };
   });
-  const classLabels = task === 'regression' ? [] : classLabelsOf(targetCol).labels;
   const reading = readingFor(t, specs);
-  return { target, task, classLabels, features: specs, ...(reading ? { reading } : {}) };
+  const rest = { features: specs, ...(reading ? { reading } : {}) };
+  if (task === 'multilabel') {
+    if (labelColumns && labelColumns.length > 0) {
+      const columns = [...new Set(labelColumns)];
+      if (columns.length < 2) throw new DataError('Choose at least two yes/no columns to predict together.');
+      if (columns.length > MAX_LABELS) throw new DataError(`At most ${MAX_LABELS} columns can be predicted together.`);
+      const values = columns.map((name): [string, string] => {
+        const col = columnOf(t, name);
+        if (!col) throw new DataError(`The column "${name}" is not in the table.`);
+        const two = classLabelsOf(col).labels;
+        if (two.length !== 2) throw new DataError(`The column "${name}" does not have exactly two answers, so it cannot be predicted together with the others.`);
+        return [two[0]!, two[1]!];
+      });
+      return { target, task, classLabels: columns, ...rest, labelSource: { kind: 'columns', columns, values } };
+    }
+    const present: string[] = [];
+    for (const cell of targetCol) if (!isMissing(cell)) present.push(cell.trim());
+    const multi = severalLabels(present);
+    if (!multi) throw new DataError(`The column "${target}" does not hold several labels per cell.`);
+    // Labels too rare (or too common) to learn and check are left out; the page says which beforehand.
+    const { kept } = usableLabels(targetCol, multi.separator, multi.labels);
+    if (kept.length === 0) throw new DataError(`No label in "${target}" has at least ${MIN_LABEL_ROWS} rows with it and ${MIN_LABEL_ROWS} without, so there is nothing to learn.`);
+    return { target, task, classLabels: kept, ...rest, labelSource: { kind: 'cell', separator: multi.separator } };
+  }
+  const classLabels = task === 'regression' ? [] : classLabelsOf(targetCol).labels;
+  return { target, task, classLabels, ...rest };
+}
+
+/** Per row and label, 1 where the row has the label; rows that cannot be read are left out. */
+function labelTargets(t: Table, s: Schema): { keep: number[]; ys: Float32Array[] } {
+  const src = s.labelSource;
+  if (!src) throw new DataError('This model does not say where its labels come from.');
+  const keep: number[] = [];
+  const perRow: number[][] = [];
+  if (src.kind === 'cell') {
+    const col = columnOf(t, s.target);
+    if (!col) throw new DataError(`The target column "${s.target}" is not in the table.`);
+    const index = new Map(s.classLabels.map((l, i) => [l, i]));
+    for (let r = 0; r < t.rows; r++) {
+      // An empty cell is a row with none of the labels.
+      const row = new Array<number>(s.classLabels.length).fill(0);
+      for (const label of labelsOfCell(col[r] ?? '', src.separator)) {
+        const i = index.get(label);
+        if (i !== undefined) row[i] = 1;
+      }
+      keep.push(r);
+      perRow.push(row);
+    }
+  } else {
+    const cols = src.columns.map((name) => {
+      const col = columnOf(t, name);
+      if (!col) throw new DataError(`The column "${name}" is not in the table.`);
+      return col;
+    });
+    for (let r = 0; r < t.rows; r++) {
+      const row: number[] = [];
+      for (let i = 0; i < cols.length; i++) {
+        const cell = (cols[i]![r] ?? '').trim();
+        const [no, yes] = src.values[i]!;
+        let v = cell === yes ? 1 : cell === no ? 0 : -1;
+        if (v < 0 && !isMissing(cell)) {
+          const n = parseNumber(cell);
+          if (!Number.isNaN(n)) v = n === parseNumber(yes) ? 1 : n === parseNumber(no) ? 0 : -1;
+        }
+        if (v < 0) break;
+        row.push(v);
+      }
+      if (row.length === cols.length) {
+        keep.push(r);
+        perRow.push(row);
+      }
+    }
+  }
+  const ys = s.classLabels.map((_, i) => Float32Array.from(perRow, (row) => row[i]!));
+  return { keep, ys };
+}
+
+function encodeLabels(t: Table, s: Schema): Encoded {
+  const { keep, ys } = labelTargets(t, s);
+  const rows = keep.length;
+  let rarest = 0;
+  let fewest = Infinity;
+  ys.forEach((y, i) => {
+    let yes = 0;
+    for (const v of y) yes += v;
+    const least = Math.min(yes, rows - yes);
+    if (least < MIN_LABEL_ROWS) {
+      const label = s.classLabels[i] ?? '';
+      throw new DataError(
+        yes <= rows - yes
+          ? `The label "${label}" appears in only ${yes} ${yes === 1 ? 'row' : 'rows'}, but at least ${MIN_LABEL_ROWS} are needed to learn and check it. Add more examples of it, or leave it out.`
+          : `Only ${rows - yes} ${rows - yes === 1 ? 'row is' : 'rows are'} without the label "${label}", but at least ${MIN_LABEL_ROWS} are needed to learn and check it.`,
+      );
+    }
+    if (least < fewest) {
+      fewest = least;
+      rarest = i;
+    }
+  });
+  const m = featureMatrix(t, s, keep, rows);
+  return { x: m.x, y: ys[rarest]!, rows, cols: m.cols, catIdx: m.catIdx, droppedRows: t.rows - rows, labels: ys.map((y) => ({ y })) };
+}
+
+/** One weight per row so that every answer counts the same in total: rows / (answers * rows with that answer). */
+function balancedWeights(y: Float32Array, classes: number): Float32Array {
+  const counts = new Array<number>(classes).fill(0);
+  for (const v of y) counts[Math.round(v)]!++;
+  const used = counts.filter((c) => c > 0).length;
+  return Float32Array.from(y, (v) => y.length / (used * counts[Math.round(v)]!));
+}
+
+/** The same data with rare answers weighted up. Number answers are returned unchanged. */
+export function withBalance(e: Encoded, s: Schema): Encoded {
+  if (s.task === 'regression') return e;
+  if (e.labels) return { ...e, labels: e.labels.map((l) => ({ y: l.y, weights: balancedWeights(l.y, 2) })) };
+  return { ...e, weights: balancedWeights(e.y, s.task === 'binary' ? 2 : s.classLabels.length) };
 }
 
 /** The median of the column's numbers, written plainly; null when it has none. */
@@ -129,6 +267,7 @@ function featureMatrix(t: Table, s: Schema, keep: ArrayLike<number> | null, rows
 }
 
 export function encodeTraining(t: Table, s: Schema): Encoded {
+  if (s.task === 'multilabel') return encodeLabels(t, s);
   const targetCol = columnOf(t, s.target);
   if (!targetCol) throw new DataError(`The target column "${s.target}" is not in the table.`);
   const keep: number[] = [];
@@ -163,11 +302,21 @@ export function encodeFeatures(t: Table, s: Schema) {
 
 export function takeRows(e: Encoded, idx: Int32Array): { x: Float32Array; y: Float32Array; rows: number } {
   const x = new Float32Array(idx.length * e.cols);
-  const y = new Float32Array(idx.length);
   for (let i = 0; i < idx.length; i++) {
     const r = idx[i]!;
     x.set(e.x.subarray(r * e.cols, (r + 1) * e.cols), i * e.cols);
-    y[i] = e.y[r]!;
   }
-  return { x, y, rows: idx.length };
+  return { x, y: pick(e.y, idx), rows: idx.length };
+}
+
+/** The values of `v` at the rows `idx`. */
+export function pick(v: Float32Array, idx: Int32Array): Float32Array {
+  const out = new Float32Array(idx.length);
+  for (let i = 0; i < idx.length; i++) out[i] = v[idx[i]!]!;
+  return out;
+}
+
+/** What is trained on: each label of a several-labels task, or the one answer column. */
+export function targetsOf(e: Encoded): LabelTarget[] {
+  return e.labels ?? [{ y: e.y, ...(e.weights ? { weights: e.weights } : {}) }];
 }

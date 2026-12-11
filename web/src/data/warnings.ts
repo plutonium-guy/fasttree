@@ -1,7 +1,7 @@
 // Things about the data worth a second look before training. None of them stops training:
 // each is a short note the person can act on or ignore.
 import type { Table } from './csv';
-import { isMissing, parseNumber, type ColumnInfo, type TaskDetection } from './detect';
+import { isMissing, labelsOfCell, parseNumber, usableLabels, type ColumnInfo, type TaskDetection } from './detect';
 
 export interface DataWarning {
   kind: 'leak' | 'fewRows' | 'rareAnswer' | 'emptyAnswers';
@@ -80,15 +80,20 @@ export function dataWarnings(t: Table, columns: ColumnInfo[], target: string, de
   if (!answers || !detection.ok) return [];
   const out: DataWarning[] = [];
   const classes = detection.task !== 'regression';
+  const several = detection.task === 'multilabel' ? detection.multi : undefined;
 
   let present = 0;
   const perAnswer = new Map<string, number>();
   for (const cell of answers) {
     if (isMissing(cell)) continue;
     present++;
-    if (classes) perAnswer.set(cell.trim(), (perAnswer.get(cell.trim()) ?? 0) + 1);
+    if (!classes) continue;
+    // Several labels in a cell: each label is counted on its own.
+    const found = several ? labelsOfCell(cell, several.separator) : [cell.trim()];
+    for (const a of found) perAnswer.set(a, (perAnswer.get(a) ?? 0) + 1);
   }
-  const empty = t.rows - present;
+  // In a several-labels column an empty cell is a row with no label, not a missing answer.
+  const empty = several ? 0 : t.rows - present;
 
   if (present < FEW_ROWS) {
     out.push({
@@ -105,10 +110,20 @@ export function dataWarnings(t: Table, columns: ColumnInfo[], target: string, de
   if (classes) {
     let rarest: [string, number] | null = null;
     for (const e of perAnswer) if (!rarest || e[1] < rarest[1]) rarest = e;
-    if (rarest && (rarest[1] < RARE_ROWS || rarest[1] < RARE_SHARE * present)) {
+    if (!several && rarest && (rarest[1] < RARE_ROWS || rarest[1] < RARE_SHARE * present)) {
       out.push({
         kind: 'rareAnswer',
-        text: `The answer “${rarest[0]}” appears in only ${count(rarest[1], 'row', 'rows')} of ${present.toLocaleString('en-US')}. The model may rarely predict it, and “right X% of the time” can look good while it misses every one of them.`,
+        text: `The answer “${rarest[0]}” appears in only ${count(rarest[1], 'row', 'rows')} of ${present.toLocaleString('en-US')}. The model may rarely predict it, and “right X% of the time” can look good while it misses every one of them. Under the options below you can ask it to pay more attention to rare answers.`,
+      });
+    }
+  }
+
+  if (several) {
+    const { left } = usableLabels(answers, several.separator, several.labels);
+    if (left.length > 0) {
+      out.push({
+        kind: 'rareAnswer',
+        text: `${left.length === 1 ? 'The label' : 'The labels'} ${left.map((l) => `“${l}”`).join(', ')} ${left.length === 1 ? 'appears' : 'appear'} in too few rows to learn (fewer than 5 with, or without) and will be left out.`,
       });
     }
   }

@@ -44,11 +44,13 @@ const XGB_TASK: Record<Task, [string, string]> = {
   regression: ['reg:squarederror', 'rmse'],
   binary: ['binary:logistic', 'logloss'],
   multiclass: ['multi:softprob', 'mlogloss'],
+  multilabel: ['binary:logistic', 'logloss'], // one model per label
 };
 const LGB_TASK: Record<Task, [string, string]> = {
   regression: ['regression', 'rmse'],
   binary: ['binary', 'binary_logloss'],
   multiclass: ['multiclass', 'multi_logloss'],
+  multilabel: ['binary', 'binary_logloss'],
 };
 
 export function engineParams(engine: EngineName, task: Task, numClass: number, p: Params, seed: number): Record<string, string | number> {

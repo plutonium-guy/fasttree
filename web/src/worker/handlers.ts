@@ -1,7 +1,7 @@
 import { CsvError, parseCsv, type Table } from '../data/csv';
 import { describeColumn } from '../data/describe';
 import { detectColumns, detectTask, sizeWarning } from '../data/detect';
-import { DataError, buildSchema, encodeTraining, type Schema } from '../data/encode';
+import { DataError, buildSchema, encodeTraining, withBalance, type Schema } from '../data/encode';
 import { describeSplitError } from '../data/split';
 import { EngineError, isMemoryError, type Engine } from '../engine/types';
 import { ModelFileError, buildModelFile, parseModelFile, type ModelFile } from '../model/modelFile';
@@ -31,6 +31,9 @@ export interface HandlerDeps {
 export type Post = (r: Response) => void;
 
 const SEED = 42;
+/** Copies of the feature matrix held per label while searching (two libraries, training and validation rows, the libraries' own copies), and the room there is for them. */
+const LABEL_COPIES = 8;
+const LABEL_MEMORY = 1.5 * 1024 * 1024 * 1024;
 export const MEMORY_MESSAGE = "This data is too large for the browser's memory. Try fewer rows or columns.";
 const NO_MODEL_PREFIX = 'No model could be trained.';
 
@@ -43,7 +46,7 @@ class Cancelled extends Error {}
 interface Run { phase: TuneProgress['phase']; cancelled: boolean; discard: boolean; }
 
 function numClassOf(task: Task, schema: Schema): number {
-  if (task === 'multiclass') return schema.classLabels.length;
+  if (task === 'multiclass' || task === 'multilabel') return schema.classLabels.length;
   return task === 'binary' ? 2 : 1;
 }
 
@@ -112,13 +115,21 @@ export class Handlers {
           const helpers: Helper[] = [];
           try {
             const t = this.requireTable();
-            schema = buildSchema(t, req.target, req.task, req.features);
-            const encoded = encodeTraining(t, schema);
+            const built = buildSchema(t, req.target, req.task, req.features, req.labelColumns);
+            const balance = req.balance === true && req.task !== 'regression';
+            schema = balance ? { ...built, balanced: true } : built;
+            const plain = encodeTraining(t, schema);
+            const encoded = balance ? withBalance(plain, schema) : plain;
+            // Every label trains on its own copy of the rows, in both libraries at once.
+            if (encoded.labels && encoded.x.byteLength * encoded.labels.length * LABEL_COPIES > LABEL_MEMORY) {
+              throw new DataError(`${encoded.labels.length} labels on this much data need more memory than the browser gives a page. Predict fewer labels at once, or use fewer rows or columns.`);
+            }
             const engine = await this.engine();
             const numClass = numClassOf(req.task, schema);
             const create = this.deps.createHelper;
             if (create) {
-              const n = helperCount(this.deps.cores ?? 1, encoded.x.byteLength);
+              // Several labels: every label has its own copy of the rows in training.
+              const n = helperCount(this.deps.cores ?? 1, encoded.x.byteLength * (encoded.labels?.length ?? 1));
               for (let i = 0; i < n; i++) {
                 helpers.push(new RemoteHelper(create(), { type: 'init', e: encoded, task: req.task, numClass, seed: SEED }));
               }
@@ -234,7 +245,8 @@ function toErrorResponse(e: unknown, schema: Schema | null): Response {
     return { type: 'error', message: MEMORY_MESSAGE, fatal: true };
   }
   if (e instanceof DataError) {
-    return { type: 'error', message: schema ? describeSplitError(e, schema.classLabels) : message, fatal: false };
+    // A several-labels split error is about the rarest label, already named in the message.
+    return { type: 'error', message: schema && schema.task !== 'multilabel' ? describeSplitError(e, schema.classLabels) : message, fatal: false };
   }
   if (e instanceof CsvError || e instanceof ModelFileError || e instanceof EngineError || e instanceof RequestError) {
     return { type: 'error', message, fatal: false };

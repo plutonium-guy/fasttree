@@ -19,8 +19,14 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    so reloading or closing the page does not lose them; **Start over** forgets them.
 2. **What to predict.** The page shows the first rows of your data. Click the name of the column
    the model should learn to fill in (or pick it from the list). The page says in a sentence what
-   it understood: a number, one of two answers, or one of several categories. Where another
-   reading is possible you can switch to it.
+   it understood: a number, one of two answers, one of several categories, or several labels at
+   once. Where another reading is possible you can switch to it.
+
+   **Several labels per row** come in two shapes. A column whose cells list labels
+   (`urgent; billing`, separated by `;`, `|` or `,`) is recognised as such: the model then says
+   for each label whether a row has it, and an empty cell means none. Or, with a yes/no column
+   chosen, open **Predict more yes/no columns at the same time** and tick the others: every
+   ticked column gets its own answer.
 3. **Train the model.** That is all that is needed: press the button. It searches for about 2
    minutes unless you change that, runs in the background, and the page stays responsive. You can
    **finish now with the best so far** at any time.
@@ -41,7 +47,9 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    - **Choose the columns it learns from, and how long it searches.** Columns that look like IDs
      or a single repeated value start unticked. A date column (`2024-03-09`, `09/03/2024`,
      `09.03.2024`) is used through four number columns made from it: year, month, day and
-     weekday. Each column is read as a number or a
+     weekday. For answers that are categories, **Pay more attention to rare answers** weights
+     rows so that every answer counts the same in total: the model misses fewer rare ones, at the
+     price of more false alarms. Each column is read as a number or a
      category; the page guesses which, and you can change it (a column can only be a number if its
      cells read as numbers). Numbers may be written like `1234.5`, `1,234.5`, `$1,200`, `-€5` or
      `45%` (read as 45). A column written with decimal commas (`3,5`, `1.234,5`, as in files that
@@ -49,8 +57,11 @@ Open the hosted page (or your own build, see below) in a current desktop browser
      Balanced (about 2 minutes) or Thorough (about 10 minutes).
 4. **Your model is ready.** One sentence says how good the model is on rows it had not seen: how
    far off its guess was on average for a number, or how often it was right for a category. Below
-   it, a picture of its guesses against the true values on those rows (or, for categories, how
-   many rows of each answer it got right), and a chart of the columns it paid most attention to.
+   it, a picture of its guesses against the true values on those rows. For categories: per
+   answer, how many of its rows were found and how often the model was right when it gave that
+   answer, plus the grid of true against given answers (up to six answers). For two answers a
+   slider sets **from which chance the second answer is given**, showing at once how many rows
+   that finds and how many false alarms it costs; the choice is saved with the model. Then a chart of the columns it paid most attention to.
    After a change (a filter, other columns) and a second training, the earlier result is shown
    next to the new one. **Save the model to a file** writes a
    `.fasttree.json` file. **Scores, both models and the settings used** unfolds one row per
@@ -66,7 +77,9 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    `prediction` column added, plus `probability` for yes/no targets or one `probability_<class>`
    column per class. For a yes/no target the page says whose chance it is, as in
    `The "probability" column is the chance of "yes".` Tick the box to also get a `why` column
-   naming the three columns that moved each answer most. Instead of training first, you can **load
+   naming the three columns that moved each answer most. A several-labels model writes the
+   labels it gives each row in `prediction` and one `probability_<label>` column per label (or,
+   for several yes/no columns, `prediction_<column>` and `probability_<column>` for each). Instead of training first, you can **load
    the model file** you saved earlier, on any computer; that link is always at the bottom of the
    page.
 
@@ -132,6 +145,13 @@ What has been measured:
   read month first and dots or dashes day first. Times of day are not used.
 - **Excel.** Only `.xlsx`/`.xlsm`, first sheet; formulas give their last saved result. Old `.xls`
   files must be saved again as `.xlsx` or CSV.
+- **Several labels.** One model per label, all with the same settings and number of rounds, so
+  training takes about as many times longer as there are labels (at most 30). Every label needs
+  at least 5 rows with it and 5 without. A label is given from a chance of 50% on; the slider
+  is for two-answer models only. The raw model download is a JSON list of library models, one
+  per label.
+- **Rare answers weighted up.** The chances such a model gives lean towards rare answers and
+  are not true frequencies; its log loss is the weighted one.
 - **Why an answer.** For categories the amounts are in the model's own score (log-odds), so the
   page shows direction and relative size, not units.
 - **No GPU**, no distributed training, no ranking objectives, no time-series handling, and no text
@@ -143,6 +163,10 @@ What has been measured:
 
 ## How tuning works
 
+- **Kinds of answer.** A number: squared error (`reg:squarederror`, `regression`). Two answers:
+  log loss (`binary:logistic`, `binary`). Several categories: multi-class log loss
+  (`multi:softprob`, `multiclass`). Several labels: one two-answer model per label; a trial
+  trains them all and is scored by their mean log loss.
 - **Validation.** Under 2,000 rows: 5-fold cross-validation; otherwise one 80/20 hold-out split.
   Splits are stratified for classification. The splits and the samplers are seeded (42), but
   because the search is limited by time, the number of settings tried, and so the final model, can
@@ -243,11 +267,11 @@ most runs take a couple of minutes).
 
 | Command | What it checks |
 |---|---|
-| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction and its reasons, decimal commas and dates, data warnings, graph numbers, helper workers, worker protocol, filter conditions, page state. |
+| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction and its reasons, decimal commas and dates, data warnings, graph numbers, helper workers, several labels, weighted rare answers, the cut-off, worker protocol, filter conditions, page state. |
 | `cd web && npm run test:highmem` | Opt-in (about 14 s and 2.5 GB of memory, skipped by `npm test`): the engine wrapper with the heap filled past 2 GB. |
 | `engine/test/parity.sh` | Builds the engine natively and to WebAssembly and compares 12 training cases (see above). Ends with `parity ok: 12 cases`. |
 | `cd web && npm run python-check` | Exports raw models from the WebAssembly build and checks them in the Python `xgboost` and `lightgbm` packages. Creates `web/scripts/.venv` with uv. Ends with `python check ok: 6 models`. |
-| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), graphs, a row typed by hand, the "why" column, a reload that keeps the session, Excel and Parquet files, decimal commas, the give-away warning, working offline, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |
+| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), graphs, a row typed by hand, the "why" column, a reload that keeps the session, Excel and Parquet files, decimal commas, the give-away warning, working offline, several labels in one column and several yes/no columns, weighting rare answers, the cut-off slider, the grid of true against given answers, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |
 
 ## Project layout
 

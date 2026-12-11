@@ -1,5 +1,6 @@
 // The model's answers next to the true ones, on rows it had not seen.
-import type { HoldoutCheck } from '../tuner/metrics';
+import { useState } from 'preact/hooks';
+import { CUT_STEPS, tableAt, type CutCurve, type HoldoutCheck } from '../tuner/metrics';
 import { plainNumber } from './state';
 
 const SIZE = 300;
@@ -96,46 +97,180 @@ function Misses({ actual, predicted }: { actual: number[]; predicted: number[] }
   );
 }
 
-/** Class answers: for each true answer, how many of its rows the model got right. */
-function Table({ check, labels }: { check: Extract<HoldoutCheck, { kind: 'table' }>; labels: string[] }) {
-  const rows = check.counts
-    .map((row, k) => {
-      const total = row.reduce((a, b) => a + b, 0);
-      let wrongAs = -1;
-      row.forEach((c, j) => {
-        if (j !== k && c > 0 && (wrongAs < 0 || c > row[wrongAs]!)) wrongAs = j;
-      });
-      return { label: labels[k] ?? String(k), total, right: row[k] ?? 0, wrongAs: wrongAs < 0 ? null : (labels[wrongAs] ?? String(wrongAs)) };
-    })
-    .filter((r) => r.total > 0)
-    .sort((a, b) => b.total - a.total);
-  const shown = rows.slice(0, 8);
+const whole = (n: number) => n.toLocaleString('en-US');
+const share = (part: number, total: number) => (total > 0 ? `${Math.round((part / total) * 100)}%` : '–');
+
+interface AnswerRow { label: string; total: number; right: number; said: number }
+
+/** Per answer: how many rows have it, how many of those were found, and how many times it was said. */
+function answerRows(counts: number[][], labels: string[]): AnswerRow[] {
+  return counts.map((row, k) => ({
+    label: labels[k] ?? String(k),
+    total: row.reduce((a, b) => a + b, 0),
+    right: row[k] ?? 0,
+    said: counts.reduce((a, other) => a + (other[k] ?? 0), 0),
+  }));
+}
+
+/** One line per answer (or label): found, and right when said. */
+function Scores({ rows, what, testid }: { rows: AnswerRow[]; what: string; testid: string }) {
   return (
-    <div class="check" data-testid="check-chart">
-      <ul class="check-classes">
-        {shown.map((r) => (
-          <li key={r.label}>
-            <span class="check-class" title={r.label}>
+    <table class="check-table" data-testid={testid}>
+      <thead>
+        <tr>
+          <th scope="col">{what}</th>
+          <th scope="col">Rows</th>
+          <th scope="col">Found</th>
+          <th scope="col">Right when it says so</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.label}>
+            <th scope="row" title={r.label}>
               {r.label}
-            </span>
-            <span class="importance-track" aria-hidden="true">
-              <span class="importance-bar" style={{ width: `${((r.right / r.total) * 100).toFixed(1)}%` }} />
-            </span>
-            <span class="check-count">
-              {r.right.toLocaleString('en-US')} of {r.total.toLocaleString('en-US')} right
-              {r.wrongAs !== null && r.right < r.total ? `; most misses were called “${r.wrongAs}”` : ''}
-            </span>
-          </li>
+            </th>
+            <td>{whole(r.total)}</td>
+            <td title={`${whole(r.right)} of ${whole(r.total)} rows with this ${what.toLowerCase()} were found`}>
+              <span class="importance-track" aria-hidden="true">
+                <span class="importance-bar" style={{ width: `${r.total > 0 ? ((r.right / r.total) * 100).toFixed(1) : 0}%` }} />
+              </span>
+              {share(r.right, r.total)}
+            </td>
+            <td title={`${whole(r.right)} of the ${whole(r.said)} times it said this, it was right`}>{share(r.right, r.said)}</td>
+          </tr>
         ))}
-      </ul>
+      </tbody>
+    </table>
+  );
+}
+
+/** Largest number of answers for which the full grid of true against given answers is drawn. */
+const GRID_MAX = 6;
+
+/** Every true answer against every given answer. */
+function Grid({ counts, labels }: { counts: number[][]; labels: string[] }) {
+  const name = (k: number) => labels[k] ?? String(k);
+  return (
+    <div class="confusion-wrap">
+      <table class="confusion" data-testid="confusion">
+        <caption>Rows by true answer (down) and the model’s answer (across)</caption>
+        <thead>
+          <tr>
+            <td />
+            {counts.map((_, k) => (
+              <th key={k} scope="col" title={name(k)}>
+                said {name(k)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {counts.map((row, k) => (
+            <tr key={k}>
+              <th scope="row" title={name(k)}>
+                is {name(k)}
+              </th>
+              {row.map((c, j) => (
+                <td key={j} class={j === k ? 'is-right' : c > 0 ? 'is-wrong' : ''}>
+                  {whole(c)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Two answers: where to draw the line between them, and what each choice costs. */
+function Cutoff({ cut, labels, threshold, balanced, onThreshold }: { cut: CutCurve; labels: string[]; threshold: number; balanced: boolean; onThreshold: (v: number) => void }) {
+  const yes = labels[1] ?? 'the second answer';
+  // While dragging only the numbers here follow; the model is told once the slider is let go.
+  const [dragged, setDragged] = useState<number | null>(null);
+  const saved = threshold;
+  threshold = dragged ?? saved;
+  const t = tableAt(cut, threshold);
+  const caught = t[1]![1]!;
+  const alarms = t[0]![1]!;
+  const said = caught + alarms;
+  return (
+    <div class="cutoff" data-testid="cutoff">
+      <label for="cutoff-slider">
+        Answer “{yes}” when its chance is at least <strong>{Math.round(threshold * 100)}%</strong>
+      </label>
+      <input
+        id="cutoff-slider"
+        type="range"
+        min={1}
+        max={CUT_STEPS}
+        step={1}
+        data-testid="cutoff-slider"
+        value={Math.round(threshold * 100)}
+        onInput={(e) => setDragged(Number(e.currentTarget.value) / 100)}
+        onChange={(e) => {
+          setDragged(null);
+          onThreshold(Number(e.currentTarget.value) / 100);
+        }}
+      />
+      <p data-testid="cutoff-summary">
+        It then finds {whole(caught)} of the {whole(cut.pos)} “{yes}” rows ({share(caught, cut.pos)}), and{' '}
+        {said === 0 ? `never says “${yes}”` : `${whole(alarms)} of the ${whole(said)} times it says “${yes}” it is wrong (${share(alarms, said)})`}.
+      </p>
       <p class="hint">
-        Rows the model had not seen, grouped by their true answer.
-        {rows.length > shown.length ? ` The ${shown.length} most common answers are shown.` : ''}
+        Lower it to miss fewer “{yes}” rows, raise it for fewer false alarms. The choice is saved with the model and
+        used for every prediction.{' '}
+        {threshold !== 0.5 && (
+          <button type="button" class="link-button" data-testid="cutoff-reset" onClick={() => onThreshold(0.5)}>
+            Back to 50%
+          </button>
+        )}
+        {balanced && ' This model was trained to pay more attention to rare answers, so its chances already lean towards them.'}
       </p>
     </div>
   );
 }
 
-export function CheckChart({ check, target, labels }: { check: HoldoutCheck; target: string; labels: string[] }) {
-  return check.kind === 'points' ? <Points check={check} target={target} /> : <Table check={check} labels={labels} />;
+/** Class answers: per answer how many rows were found, the grid of true against given, and the cut-off for two answers. */
+function Table({ check, labels, threshold, balanced, onThreshold }: {
+  check: Extract<HoldoutCheck, { kind: 'table' }>; labels: string[]; threshold: number; balanced: boolean; onThreshold?: (v: number) => void;
+}) {
+  const counts = check.cut ? tableAt(check.cut, threshold) : check.counts;
+  const rows = answerRows(counts, labels).filter((r) => r.total > 0).sort((a, b) => b.total - a.total);
+  const shown = rows.slice(0, 12);
+  return (
+    <div class="check" data-testid="check-chart">
+      {check.cut && onThreshold && <Cutoff cut={check.cut} labels={labels} threshold={threshold} balanced={balanced} onThreshold={onThreshold} />}
+      <Scores rows={shown} what="Answer" testid="class-scores" />
+      <p class="hint">
+        Rows the model had not seen. “Found”: of the rows with this answer, how many it got. “Right when it says so”:
+        of the times it gave this answer, how many were true.
+        {rows.length > shown.length ? ` The ${shown.length} most common answers are shown.` : ''}
+      </p>
+      {counts.length <= GRID_MAX && <Grid counts={counts} labels={labels} />}
+    </div>
+  );
+}
+
+/** Several labels: each label is its own yes/no question. */
+function Labels({ check, labels }: { check: Extract<HoldoutCheck, { kind: 'labels' }>; labels: string[] }) {
+  const rows = check.tables.map((t, k) => answerRows(t, ['', labels[k] ?? String(k)])[1]!).sort((a, b) => b.total - a.total);
+  return (
+    <div class="check" data-testid="check-chart">
+      <Scores rows={rows} what="Label" testid="label-scores" />
+      <p class="hint">
+        Rows the model had not seen. “Found”: of the rows that have the label, how many it gave it to. “Right when it
+        says so”: of the rows it gave the label to, how many really have it.
+      </p>
+    </div>
+  );
+}
+
+export function CheckChart({ check, target, labels, threshold = 0.5, balanced = false, onThreshold }: {
+  check: HoldoutCheck; target: string; labels: string[]; threshold?: number; balanced?: boolean; onThreshold?: (v: number) => void;
+}) {
+  if (check.kind === 'points') return <Points check={check} target={target} />;
+  if (check.kind === 'labels') return <Labels check={check} labels={labels} />;
+  return <Table check={check} labels={labels} threshold={threshold} balanced={balanced} {...(onThreshold ? { onThreshold } : {})} />;
 }

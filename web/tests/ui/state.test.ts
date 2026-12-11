@@ -809,3 +809,58 @@ describe('files that need converting', () => {
     expect(failed.error).toBe('no');
   });
 });
+
+describe('rare answers, more yes/no columns, and the cut-off', () => {
+  const two = (name: string): ColumnInfo => ({ ...col(name, 'categorical'), distinct: 2 });
+  const COLS: ColumnInfo[] = [col('size', 'numeric'), two('late'), two('refund'), two('fraud')];
+  const yesNo: TaskDetection = { ok: true, task: 'binary', alternatives: [], classLabels: ['no', 'yes'] };
+  const start = (): AppState =>
+    run(
+      initialState,
+      { type: 'csvChosen', file: csvFile },
+      { type: 'csvLoaded', headers: COLS.map((c) => c.name), rows: 600, columns: COLS, warning: null, preview: [], reading: { decimalComma: [], dates: {} } },
+      { type: 'targetChosen', target: 'fraud' },
+      { type: 'taskDetected', detection: yesNo, warnings: [] },
+    );
+  const trainRequest = (s: AppState) => {
+    const req = run(s, { type: 'trainPressed' }).outbox[0];
+    if (req?.type !== 'train') throw new Error('no train request');
+    return req;
+  };
+
+  it('weights rare answers up only when asked', () => {
+    expect(trainRequest(start()).balance).toBeUndefined();
+    expect(trainRequest(run(start(), { type: 'balanceToggled', checked: true })).balance).toBe(true);
+  });
+
+  it('ticking more yes/no columns makes it a several-labels task and takes them out of the columns learned from', () => {
+    const s = run(start(), { type: 'alsoToggled', name: 'late', checked: true }, { type: 'alsoToggled', name: 'size', checked: true });
+    expect(s.also).toEqual(['late']); // "size" is not a yes/no column
+    const req = trainRequest(s);
+    expect(req).toMatchObject({ task: 'multilabel', target: 'fraud', labelColumns: ['fraud', 'late'] });
+    expect(req.features.map((f) => f.name)).toEqual(['size', 'refund']);
+    // Another column to predict starts afresh.
+    expect(run(s, { type: 'targetChosen', target: 'late' }).also).toEqual([]);
+    expect(trainRequest(run(s, { type: 'alsoToggled', name: 'late', checked: false }))).toMatchObject({ task: 'binary' });
+  });
+
+  it('a cut-off is written into the models, sent to the worker, and changes the quality sentence', () => {
+    const check = { kind: 'table' as const, counts: [[90, 0], [6, 4]], cut: { pos: 10, neg: 90, tp: Array.from({ length: 99 }, (_, i) => (i < 20 ? 9 : 4)), fp: Array.from({ length: 99 }, (_, i) => (i < 20 ? 30 : 0)) } };
+    const binaryModel = (engine: 'xgboost' | 'lightgbm'): ModelFile => ({ ...model(engine), schema: { target: 'fraud', task: 'binary', classLabels: ['no', 'yes'], features: [] } });
+    const done = run(start(), { type: 'trainPressed' }, {
+      type: 'trained', droppedRows: 0, models: [binaryModel('lightgbm'), binaryModel('xgboost')],
+      results: [{ ...result('lightgbm', 0.2), scores: { tuning: 0.2, accuracy: 0.94 }, check }, { ...result('xgboost', 0.3), scores: { tuning: 0.3, accuracy: 0.9 } }],
+    });
+    expect(qualitySentence(done)).toContain('94%');
+    const moved = run(done, { type: 'cutoffChosen', value: 0.1 });
+    expect(moved.models.map((m) => m.schema.threshold)).toEqual([0.1, 0.1]);
+    expect(moved.outbox).toEqual([{ type: 'restoreModels', models: moved.models }]);
+    expect(qualitySentence(moved)).toContain('69%'); // (60 + 9) of 100
+    expect(sessionToSave(moved)?.models[0]?.schema.threshold).toBe(0.1);
+    // Back at one half the model file carries no cut-off at all.
+    expect('threshold' in run(moved, { type: 'cutoffChosen', value: 0.5 }).models[0]!.schema).toBe(false);
+    // Not while training, and never outside 0..1.
+    expect(run(moved, { type: 'cutoffChosen', value: 1 })).toMatchObject({ outbox: [] });
+    expect(run(moved, { type: 'trainPressed' }, { type: 'cutoffChosen', value: 0.3 }).outbox).toEqual([]);
+  });
+});

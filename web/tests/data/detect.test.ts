@@ -172,3 +172,22 @@ describe('classLabelsOf', () => {
     expect(classLabelsOf(['10', '2', '1.0', '1', '2.0'])).toEqual({ labels: ['1.0', '2', '10'], numeric: true });
   });
 });
+
+describe('several labels per cell', () => {
+  it('is recognised by its separator and offered before one-of-several', async () => {
+    const { detectTask, labelsOfCell } = await import('../../src/data/detect');
+    const cells = ['red; round', 'red', 'green;round', '', 'green', 'red;round', 'round', 'green; red'];
+    expect(detectTask(cells)).toMatchObject({ ok: true, task: 'multilabel', alternatives: ['multiclass'], multi: { separator: ';', labels: ['green', 'red', 'round'] } });
+    expect(detectTask(['a|b', 'a', 'b', 'a|b', 'b'])).toMatchObject({ task: 'multilabel', multi: { separator: '|' } });
+    expect(labelsOfCell(' x ;; y; x ', ';')).toEqual(['x', 'y']);
+    expect(labelsOfCell('n/a', ';')).toEqual([]);
+  });
+
+  it('is not seen in plain categories, numbers, or text where every cell differs', async () => {
+    const { detectTask } = await import('../../src/data/detect');
+    expect(detectTask(['red', 'green', 'red', 'blue'])).toMatchObject({ task: 'multiclass' });
+    expect(detectTask(['1,200', '3,400', '1,200', '5,600'])).toMatchObject({ task: 'multiclass' });
+    // One odd cell with a comma among many does not make a labels column.
+    expect(detectTask([...Array.from({ length: 60 }, (_, i) => (i % 2 ? 'Lyon' : 'Paris')), 'Lyon, France'])).toMatchObject({ task: 'multiclass' });
+  });
+});

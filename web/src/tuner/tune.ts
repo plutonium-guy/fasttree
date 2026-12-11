@@ -2,7 +2,7 @@ import { EngineError, isMemoryError, type Engine } from '../engine/types';
 import type { EngineName, Task } from '../types';
 import type { Encoded } from '../data/encode';
 import { makeSplits } from '../data/split';
-import { refitModel, type Helper, type Refit } from './helper';
+import { refitModel, splitTask, type Helper, type Refit } from './helper';
 import type { HoldoutCheck, Scores } from './metrics';
 import { Rng } from './rng';
 import { DEFAULTS, SPACES, engineParams, type Params } from './spaces';
@@ -59,7 +59,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
   const budget = opts.budgetMs ?? BUDGETS[opts.effort];
   const start = opts.now();
   const deadline = start + budget;
-  const folds = makeSplits(e.y, task, new Rng(opts.seed));
+  const folds = makeSplits(e.y, splitTask(task), new Rng(opts.seed));
   const states: EngineState[] = ENGINES.map((name, i) => ({
     name, rng: new Rng(opts.seed + i), history: [], started: 0, best: null, firstFailed: false,
   }));

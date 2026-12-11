@@ -40,3 +40,31 @@ describe('computeScores', () => {
     expect(s.auc).toBeUndefined();
   });
 });
+
+describe('cut-off curve and label tables', () => {
+  it('counts what every cut-off would have given', async () => {
+    const { holdoutCheck, tableAt } = await import('../../src/tuner/metrics');
+    const y = Float32Array.from([0, 0, 0, 1, 1, 1]);
+    const pred = Float64Array.from([0.05, 0.3, 0.7, 0.2, 0.6, 0.95]);
+    const check = holdoutCheck('binary', [{ y, pred }], 1);
+    if (check.kind !== 'table' || !check.cut) throw new Error('kind');
+    expect(check.cut).toMatchObject({ pos: 3, neg: 3 });
+    expect(tableAt(check.cut, 0.5)).toEqual([[2, 1], [1, 2]]);
+    expect(tableAt(check.cut, 0.5)).toEqual(check.counts);
+    expect(tableAt(check.cut, 0.1)).toEqual([[1, 2], [0, 3]]);
+    expect(tableAt(check.cut, 0.9)).toEqual([[3, 0], [2, 1]]);
+    // A chance exactly on the cut-off counts as the second answer.
+    expect(tableAt(check.cut, 0.3)).toEqual([[1, 2], [1, 2]]);
+    expect(tableAt(check.cut, 0.31)).toEqual([[2, 1], [1, 2]]);
+  });
+
+  it('keeps one table per label', async () => {
+    const { holdoutCheck } = await import('../../src/tuner/metrics');
+    const check = holdoutCheck('multilabel', [
+      { y: Float32Array.from([1, 0]), pred: Float64Array.from([0.9, 0.8]), label: 0 },
+      { y: Float32Array.from([1, 0]), pred: Float64Array.from([0.2, 0.1]), label: 1 },
+      { y: Float32Array.from([1]), pred: Float64Array.from([0.7]), label: 0 },
+    ], 2);
+    expect(check).toEqual({ kind: 'labels', tables: [[[0, 1], [0, 2]], [[1, 0], [1, 0]]] });
+  });
+});

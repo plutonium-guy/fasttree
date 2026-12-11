@@ -18,7 +18,7 @@ export function isMemoryError(e: unknown): boolean {
 export interface Engine {
   version(engine: EngineName): string;
   createDataset(engine: EngineName, x: Float32Array, rows: number, cols: number,
-                y: Float32Array | null, catIdx: number[], reference?: Dataset): Dataset;
+                y: Float32Array | null, catIdx: number[], reference?: Dataset, weights?: Float32Array): Dataset;
   createBooster(engine: EngineName, train: Dataset, params: Record<string, string | number>): Booster;
   loadBooster(engine: EngineName, modelText: string): Booster;
 }

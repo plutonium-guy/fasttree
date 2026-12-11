@@ -162,7 +162,7 @@ describe('holdoutCheck', () => {
     expect(points.predicted[1]! - points.actual[1]!).toBe(1);
 
     const table = holdoutCheck('binary', [{ y: Float32Array.from([0, 0, 1, 1]), pred: Float64Array.from([0.1, 0.9, 0.8, 0.7]) }], 1);
-    expect(table).toEqual({ kind: 'table', counts: [[1, 1], [0, 2]] });
+    expect(table).toMatchObject({ kind: 'table', counts: [[1, 1], [0, 2]] });
     const multi = holdoutCheck('multiclass', [{ y: Float32Array.from([2, 0]), pred: Float64Array.from([0.1, 0.2, 0.7, 0.2, 0.5, 0.3]) }], 3);
     expect(multi).toEqual({ kind: 'table', counts: [[0, 1, 0], [0, 0, 0], [0, 0, 1]] });
   });

@@ -1,8 +1,8 @@
 import { EngineError, type Booster, type Dataset, type Engine } from '../engine/types';
 import type { EngineName, Task } from '../types';
-import { takeRows, type Encoded } from '../data/encode';
+import { pick, takeRows, targetsOf, type Encoded } from '../data/encode';
 import type { Fold } from '../data/split';
-import { computeScores, holdoutCheck, type HoldoutCheck, type Scores } from './metrics';
+import { computeScores, holdoutCheck, type CheckSet, type HoldoutCheck, type Scores } from './metrics';
 import { shouldPrune } from './pruner';
 import { engineParams, type Params } from './spaces';
 import type { FinishedTrial } from './tpe';
@@ -29,7 +29,8 @@ export interface PreparedData {
   numClass: number;
   cols: number;
   catIdx: number[];
-  folds: { train: Dataset; valid: Dataset; yValid: Float32Array }[];
+  /** One entry per fold; for several labels, one per fold and label (`label` says which). */
+  folds: { train: Dataset; valid: Dataset; yValid: Float32Array; label: number }[];
   free(): void;
 }
 
@@ -40,14 +41,20 @@ export function prepareData(engine: Engine, name: EngineName, e: Encoded, folds:
     while (created.length) created.pop()!.free();
   };
   try {
-    const out = folds.map((f) => {
+    const targets = targetsOf(e);
+    const out = folds.flatMap((f) => {
       const tr = takeRows(e, f.train);
-      const train = engine.createDataset(name, tr.x, tr.rows, e.cols, tr.y, e.catIdx);
-      created.push(train);
       const va = takeRows(e, f.valid);
-      const valid = engine.createDataset(name, va.x, va.rows, e.cols, va.y, e.catIdx, train);
-      created.push(valid);
-      return { train, valid, yValid: va.y };
+      return targets.map((t, label) => {
+        const w = t.weights;
+        const train = engine.createDataset(name, tr.x, tr.rows, e.cols, pick(t.y, f.train), e.catIdx, undefined, w && pick(w, f.train));
+        created.push(train);
+        // Weighted rows count the same way in the validation metric, so the search aims at what was asked for.
+        const yValid = pick(t.y, f.valid);
+        const valid = engine.createDataset(name, va.x, va.rows, e.cols, yValid, e.catIdx, train, w && pick(w, f.valid));
+        created.push(valid);
+        return { train, valid, yValid, label };
+      });
     });
     return { task, numClass, cols: e.cols, catIdx: e.catIdx, folds: out, free };
   } catch (err) {
@@ -113,13 +120,13 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
 function averageScores(data: PreparedData, boosters: Booster[], bestRound: number, tuning: number): { scores: Scores; check: HoldoutCheck } {
   const sums: Record<string, number> = {};
   const counts: Record<string, number> = {};
-  const sets: { y: Float32Array; pred: Float64Array }[] = [];
+  const sets: CheckSet[] = [];
   let numOutputs = 1;
   data.folds.forEach((f, i) => {
     const b = boosters[i]!;
     const pred = b.predict(f.valid, bestRound);
     numOutputs = b.numOutputs();
-    sets.push({ y: f.yValid, pred });
+    sets.push({ y: f.yValid, pred, label: f.label });
     const s = computeScores(data.task, f.yValid, pred, numOutputs);
     for (const [k, v] of Object.entries(s)) {
       if (v === undefined) continue;
@@ -129,5 +136,5 @@ function averageScores(data: PreparedData, boosters: Booster[], bestRound: numbe
   });
   const out: Scores = { tuning };
   for (const k of Object.keys(sums) as (keyof Omit<Scores, 'tuning'>)[]) out[k] = sums[k]! / counts[k]!;
-  return { scores: out, check: holdoutCheck(data.task, sets, numOutputs) };
+  return { scores: out, check: holdoutCheck(data.task, sets, data.task === 'multilabel' ? data.numClass : numOutputs) };
 }

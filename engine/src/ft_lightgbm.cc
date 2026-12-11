@@ -24,6 +24,9 @@ struct LgbDataset : Dataset {
   ~LgbDataset() override {
     if (handle) LGBM_DatasetFree(handle);
   }
+  void SetWeights(const float* weights, int n) const override {
+    Check(LGBM_DatasetSetField(handle, "weight", weights, n, C_API_DTYPE_FLOAT32));
+  }
 };
 
 const LgbDataset& AsLgb(const Dataset& ds) { return static_cast<const LgbDataset&>(ds); }

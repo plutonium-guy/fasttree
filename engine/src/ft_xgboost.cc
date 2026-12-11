@@ -20,6 +20,9 @@ struct XgbDataset : Dataset {
   ~XgbDataset() override {
     if (handle) XGDMatrixFree(handle);
   }
+  void SetWeights(const float* weights, int n) const override {
+    Check(XGDMatrixSetFloatInfo(handle, "weight", weights, n));
+  }
 };
 
 DMatrixHandle Handle(const Dataset& ds) { return static_cast<const XgbDataset&>(ds).handle; }

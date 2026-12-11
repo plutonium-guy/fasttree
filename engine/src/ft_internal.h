@@ -21,6 +21,8 @@ struct Error : std::exception {
 
 struct Dataset {
   virtual ~Dataset() = default;
+  // One weight per row; only called on a dataset with labels.
+  virtual void SetWeights(const float* weights, int rows) const = 0;
   int engine = 0;
   int rows = 0;
   int cols = 0;

@@ -75,7 +75,7 @@ export function App() {
     return () => clearTimeout(timer);
     // Saved again when any kept part changes; the object itself is new on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settled, toSave?.source, toSave?.current, toSave?.filter, toSave?.target, toSave?.task, toSave?.checked, toSave?.kinds, toSave?.effort, toSave?.models, state.csv]);
+  }, [settled, toSave?.source, toSave?.current, toSave?.filter, toSave?.target, toSave?.task, toSave?.checked, toSave?.kinds, toSave?.effort, toSave?.models, state.csv, toSave?.also, toSave?.balance]);
 
   // After a model is trained the choices are put away; this brings them back to train again.
   const [revising, setRevising] = useState(false);
@@ -114,7 +114,7 @@ export function App() {
           {state.notice}
         </p>
       )}
-      {hasResults && !training && <Results state={state} onRevise={() => setRevising(true)} />}
+      {hasResults && !training && <Results state={state} dispatch={dispatch} onRevise={() => setRevising(true)} />}
       {showSetup && <Setup state={state} dispatch={dispatch} />}
       {hasModel && !training && <PredictStep state={state} dispatch={dispatch} />}
       <SavedModel state={state} dispatch={dispatch} />

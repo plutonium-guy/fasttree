@@ -111,7 +111,8 @@ export function detectColumns(t: Table): ColumnInfo[] {
 }
 
 export type TaskDetection =
-  | { ok: true; task: Task; alternatives: Task[]; classLabels: string[] }
+  /** `multi`: set when cells hold several labels each; the labels and what separates them. */
+  | { ok: true; task: Task; alternatives: Task[]; classLabels: string[]; multi?: { separator: string; labels: string[] } }
   | { ok: false; error: string };
 
 /**
@@ -158,6 +159,10 @@ export function detectTask(targetCells: string[]): TaskDetection {
     return { ok: true, task: 'regression', alternatives: [], classLabels: [] };
   }
 
+  const multi = severalLabels(present);
+  if (multi) {
+    return { ok: true, task: 'multilabel', alternatives: labels.length <= 50 ? ['multiclass'] : [], classLabels: labels, multi };
+  }
   if (labels.length > 50) {
     return {
       ok: false,
@@ -170,6 +175,57 @@ export function detectTask(targetCells: string[]): TaskDetection {
     alternatives: [],
     classLabels: labels,
   };
+}
+
+/** Characters that may separate several labels in one cell, most telling first. */
+const SEPARATORS = [';', '|', ','];
+/** Share of filled cells that must hold more than one label. */
+const SEVERAL_SHARE = 0.05;
+export const MAX_LABELS = 30;
+
+/** Splits a cell into its labels: trimmed, empty ones dropped, each once. */
+export function labelsOfCell(cell: string, separator: string): string[] {
+  if (isMissing(cell)) return [];
+  const out: string[] = [];
+  for (const part of cell.split(separator)) {
+    const label = part.trim();
+    if (label !== '' && !out.includes(label)) out.push(label);
+  }
+  return out;
+}
+
+/**
+ * Whether a text column holds several labels per cell ("red;round"), and if so how they are
+ * separated and which labels there are (sorted). Needs enough cells with more than one label,
+ * between 2 and MAX_LABELS labels, and fewer labels than distinct cells.
+ */
+export function severalLabels(present: string[]): { separator: string; labels: string[] } | null {
+  for (const separator of SEPARATORS) {
+    let several = 0;
+    const labels = new Set<string>();
+    for (const cell of present) {
+      const parts = labelsOfCell(cell, separator);
+      if (parts.length > 1) several++;
+      for (const p of parts) labels.add(p);
+      if (labels.size > MAX_LABELS) break;
+    }
+    if (labels.size < 2 || labels.size > MAX_LABELS) continue;
+    if (several < SEVERAL_SHARE * present.length || several < 2) continue;
+    if (labels.size >= new Set(present).size) continue;
+    return { separator, labels: [...labels].sort() };
+  }
+  return null;
+}
+
+/** Fewest rows a label must have, and must lack, to be learned and checked. */
+export const MIN_LABEL_ROWS = 5;
+
+/** Splits a labels column's labels into those with enough rows to learn (and enough without), and the rest. */
+export function usableLabels(cells: string[], separator: string, labels: string[]): { kept: string[]; left: string[] } {
+  const counts = new Map<string, number>(labels.map((l) => [l, 0]));
+  for (const cell of cells) for (const l of labelsOfCell(cell, separator)) if (counts.has(l)) counts.set(l, counts.get(l)! + 1);
+  const ok = (l: string) => Math.min(counts.get(l)!, cells.length - counts.get(l)!) >= MIN_LABEL_ROWS;
+  return { kept: labels.filter(ok), left: labels.filter((l) => !ok(l)) };
 }
 
 export function sizeWarning(rows: number, bytes: number): string | null {

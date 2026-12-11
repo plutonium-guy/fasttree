@@ -70,6 +70,7 @@ if(EMSCRIPTEN)
     _ft_last_error
     _ft_engine_version
     _ft_dataset_create
+    _ft_dataset_set_weights
     _ft_dataset_free
     _ft_booster_create
     _ft_booster_set_valid

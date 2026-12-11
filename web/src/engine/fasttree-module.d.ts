@@ -13,6 +13,7 @@ export interface FasttreeModule {
   _ft_engine_version(engine: number): number;
   _ft_dataset_create(engine: number, data: number, rows: number, cols: number, labels: number,
                      catIdx: number, nCat: number, reference: number, out: number): number;
+  _ft_dataset_set_weights(ds: number, weights: number, rows: number): number;
   _ft_dataset_free(ds: number): void;
   _ft_booster_create(engine: number, train: number, params: number, out: number): number;
   _ft_booster_set_valid(b: number, valid: number): number;

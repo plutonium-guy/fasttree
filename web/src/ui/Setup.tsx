@@ -3,12 +3,13 @@ import type { Task } from '../types';
 import type { Dispatch } from './App';
 import { DataCharts } from './DataCharts';
 import { FilterPanel } from './FilterPanel';
-import { canTrain, featureChoices, featureKind, taskOptions, type AppState, type FeatureKind } from './state';
+import { alsoChosen, alsoOptions, canTrain, featureChoices, featureKind, taskOptions, type AppState, type FeatureKind } from './state';
 
 const TASK_LABELS: Record<Task, string> = {
   regression: 'a number',
   binary: 'one of two answers',
   multiclass: 'one of several categories',
+  multilabel: 'several labels at once',
 };
 
 const EFFORTS: { value: Effort; label: string; time: string }[] = [
@@ -23,6 +24,13 @@ function understood(s: AppState): string | null {
   if (!d || !d.ok || s.task === null || s.target === null) return null;
   const name = `“${s.target}”`;
   if (s.task === 'regression') return `${name} holds numbers, so the model will predict a number.`;
+  if (s.task === 'multilabel' && d.multi) {
+    return `${name} lists several labels per row (${d.multi.labels.length} different labels, separated by “${d.multi.separator}”), so the model will say for each label whether a row has it. A row with an empty cell has none of them.`;
+  }
+  const also = alsoChosen(s);
+  if (s.task === 'binary' && also.length > 0) {
+    return `The model will answer ${also.length + 1} yes/no columns at the same time: ${[s.target, ...also].join(', ')}.`;
+  }
   if (s.task === 'binary') {
     const labels = d.classLabels.length === 2 ? ` (${d.classLabels.join(' or ')})` : '';
     return `${name} has two answers${labels}, so the model will pick one of them.`;
@@ -89,6 +97,8 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
   const d = state.detection;
   const effort = EFFORTS.find((e) => e.value === state.effort) ?? EFFORTS[1]!;
   const sentence = understood(state);
+  const more = alsoOptions(state);
+  const classes = state.task !== null && state.task !== 'regression';
 
   return (
     <section class="card" aria-labelledby="step-columns">
@@ -171,6 +181,34 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
         </div>
       )}
 
+      {more.length > 0 && (
+        <details class="fold" open={state.also.length > 0}>
+          <summary data-testid="also-toggle">Predict more yes/no columns at the same time</summary>
+          <div class="fold-body">
+            <p class="hint">
+              Tick the other columns the model should answer for every row. Each ticked column gets its own answer and
+              its own chance, and is no longer used to learn from.
+            </p>
+            <fieldset class="columns" disabled={locked}>
+              {more.map((name, i) => (
+                <div class="column-choice" key={name}>
+                  <input
+                    id={`also-${i}`}
+                    type="checkbox"
+                    data-testid={`also-${name}`}
+                    checked={state.also.includes(name)}
+                    onChange={(e) => dispatch({ type: 'alsoToggled', name, checked: e.currentTarget.checked })}
+                  />
+                  <label for={`also-${i}`}>
+                    <span class="column-name">{name}</span>
+                  </label>
+                </div>
+              ))}
+            </fieldset>
+          </div>
+        </details>
+      )}
+
       <div class="actions train-actions">
         <button type="button" class="primary big" data-testid="train-button" disabled={!canTrain(state)} onClick={() => dispatch({ type: 'trainPressed' })}>
           Train the model
@@ -206,7 +244,7 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
           </p>
           <fieldset class="columns" aria-labelledby="step-features" disabled={locked}>
             {csv.columns
-              .filter((c) => c.name !== state.target)
+              .filter((c) => c.name !== state.target && !alsoChosen(state).includes(c.name))
               .map((c, i) => {
                 const id = `col-${i}`;
                 return (
@@ -237,6 +275,29 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
                 );
               })}
           </fieldset>
+
+          {classes && (
+            <>
+              <h3 id="step-balance">Rare answers</h3>
+              <div class="column-choice">
+                <input
+                  id="balance"
+                  type="checkbox"
+                  data-testid="balance-toggle"
+                  checked={state.balance}
+                  disabled={locked}
+                  onChange={(e) => dispatch({ type: 'balanceToggled', checked: e.currentTarget.checked })}
+                />
+                <label for="balance">
+                  <span class="column-name">Pay more attention to rare answers</span>
+                </label>
+              </div>
+              <p class="hint">
+                Rows with a rare answer then count for more, so the model misses fewer of them, at the price of more
+                false alarms. The chances it gives lean towards rare answers and are no longer true frequencies.
+              </p>
+            </>
+          )}
 
           <h3 id="step-effort">How long it searches</h3>
           <p class="hint">It tries many settings and keeps the best. Longer usually gives a slightly better model.</p>

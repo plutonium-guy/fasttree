@@ -18,7 +18,7 @@ function startValues(schema: Schema): Record<string, string> {
 function reasonText(r: Reason, a: OneAnswer): string {
   const what = r.value === '' ? `${r.name} left empty` : `${r.name} = ${r.value}`;
   if (a.task === 'regression') return `${what} moved it ${r.amount > 0 ? 'up' : 'down'} by ${plainNumber(Math.abs(r.amount))}`;
-  return `${what} ${r.amount > 0 ? 'points to' : 'points away from'} “${a.prediction}”`;
+  return `${what} ${r.amount > 0 ? 'points to' : 'points away from'} “${a.reasonsFor ?? a.prediction}”`;
 }
 
 function Answer({ answer, target }: { answer: OneAnswer; target: string }) {
@@ -31,10 +31,19 @@ function Answer({ answer, target }: { answer: OneAnswer; target: string }) {
           <>
             “{target}” would be about <strong>{plainNumber(Number(answer.prediction))}</strong>
           </>
+        ) : answer.chances ? (
+          <>This row would get {answer.prediction === '' ? <strong>none of the labels</strong> : <strong>{answer.prediction}</strong>}</>
         ) : (
           <>
             “{target}” would be <strong>{answer.prediction}</strong>
-            {answer.probability !== null && <span class="one-sure"> ({Math.round(answer.probability * 100)}% sure)</span>}
+            {answer.cut ? (
+              <span class="one-sure">
+                {' '}
+                (chance of “{answer.cut.label}”: {Math.round(answer.cut.chance * 100)}%, given from {Math.round(answer.cut.from * 100)}% on)
+              </span>
+            ) : (
+              answer.probability !== null && <span class="one-sure"> ({Math.round(answer.probability * 100)}% sure)</span>
+            )}
           </>
         )}
       </p>
@@ -44,9 +53,24 @@ function Answer({ answer, target }: { answer: OneAnswer; target: string }) {
           a number), so it treated {answer.unusable.length === 1 ? 'it' : 'them'} as empty.
         </p>
       )}
+      {answer.chances && (
+        <ul class="chances" data-testid="one-chances">
+          {answer.chances.slice(0, 8).map((c) => (
+            <li key={c.label} class={c.given ? 'is-given' : ''}>
+              <span class="chance-label" title={c.label}>
+                {c.label}
+              </span>
+              <span class="importance-track" aria-hidden="true">
+                <span class="importance-bar" style={{ width: `${(c.chance * 100).toFixed(1)}%` }} />
+              </span>
+              <span class="chance-value">{Math.round(c.chance * 100)}%</span>
+            </li>
+          ))}
+        </ul>
+      )}
       {shown.length > 0 && (
         <>
-          <h4>Why this answer</h4>
+          <h4>{answer.reasonsFor !== undefined ? `Why “${answer.reasonsFor}”, the likeliest label` : 'Why this answer'}</h4>
           <ul class="reasons" data-testid="one-reasons">
             {shown.map((r) => (
               <li key={r.name} class={r.amount > 0 ? 'is-up' : 'is-down'}>
@@ -78,7 +102,7 @@ function Form({ state, dispatch, schema, order }: { state: AppState; dispatch: D
     if (!ready) return;
     const timer = setTimeout(() => dispatch({ type: 'rowTyped', values }), 200);
     return () => clearTimeout(timer);
-  }, [values, ready, dispatch]);
+  }, [values, ready, dispatch, schema.threshold]);
 
   const set = (name: string, value: string) => setValues((v) => ({ ...v, [name]: value }));
   const answer = state.one.answer;

@@ -8,6 +8,7 @@ import type { DataWarning } from '../data/warnings';
 import type { Condition, Joiner } from '../filter/conditions';
 import type { ModelFile } from '../model/modelFile';
 import type { OneAnswer, PredictionResult } from '../model/predict';
+import { tableAt } from '../tuner/metrics';
 import { BUDGETS, type Effort } from '../tuner/tune';
 import type { EngineName, Task } from '../types';
 import type { FeatureChoice, Request, Response, TrainedResult } from '../worker/protocol';
@@ -29,6 +30,12 @@ export type UiEvent =
   | { type: 'featureToggled'; name: string; checked: boolean }
   | { type: 'kindChosen'; name: string; kind: FeatureKind }
   | { type: 'effortChosen'; effort: Effort }
+  /** Weight rare answers up in the next training. */
+  | { type: 'balanceToggled'; checked: boolean }
+  /** Predict this yes/no column together with the chosen one. */
+  | { type: 'alsoToggled'; name: string; checked: boolean }
+  /** Two answers: give the second answer from this chance (0..1) on. */
+  | { type: 'cutoffChosen'; value: number }
   | { type: 'trainPressed' }
   | { type: 'stopPressed' }
   | { type: 'modelFileChosen'; name: string; text: string }
@@ -62,6 +69,7 @@ export interface AppliedFilter {
 interface Restore {
   target: string | null;
   task: Task | null;
+  also: string[];
   checked: Record<string, boolean>;
   kinds: Record<string, FeatureKind>;
 }
@@ -85,6 +93,9 @@ export interface SavedSession {
   checked: Record<string, boolean>;
   kinds: Record<string, FeatureKind>;
   effort: Effort;
+  /** Absent in sessions kept by an older version. */
+  balance?: boolean;
+  also?: string[];
   results: TrainedResult[];
   models: ModelFile[];
   resultTask: Task | null;
@@ -136,6 +147,10 @@ export interface AppState {
   /** Number/category chosen by the person, per column name; absent means the detected kind. */
   kinds: Record<string, FeatureKind>;
   effort: Effort;
+  /** Rare answers are weighted up in the next training. */
+  balance: boolean;
+  /** Other yes/no columns predicted together with the target; any makes it a several-labels task. */
+  also: string[];
   training: Training | null;
   results: TrainedResult[];
   models: ModelFile[];
@@ -177,6 +192,8 @@ export const initialState: AppState = {
   checked: {},
   kinds: {},
   effort: 'balanced',
+  balance: false,
+  also: [],
   training: null,
   results: [],
   models: [],
@@ -231,10 +248,29 @@ export function featureKind(s: AppState, c: ColumnInfo): FeatureKind {
   return c.kind === 'numeric' ? 'numeric' : 'categorical';
 }
 
+/** Yes/no columns that can be predicted together with the chosen one. */
+export function alsoOptions(s: AppState): string[] {
+  if (!s.csv || s.task !== 'binary' || s.detecting > 0) return [];
+  const own = new Set(s.csv.headers);
+  return s.csv.columns.filter((c) => c.name !== s.target && own.has(c.name) && c.distinct === 2).map((c) => c.name);
+}
+
+/** The columns predicted together with the target, where that is possible. */
+export function alsoChosen(s: AppState): string[] {
+  const possible = alsoOptions(s);
+  return s.also.filter((name) => possible.includes(name));
+}
+
+/** The kind of prediction that will be trained: two answers become several labels once more columns are added. */
+export function trainingTask(s: AppState): Task | null {
+  return s.task === 'binary' && alsoChosen(s).length > 0 ? 'multilabel' : s.task;
+}
+
 export function featureChoices(s: AppState): FeatureChoice[] {
   if (!s.csv) return [];
+  const also = new Set(alsoChosen(s));
   return s.csv.columns
-    .filter((c) => c.name !== s.target && s.checked[c.name] === true)
+    .filter((c) => c.name !== s.target && !also.has(c.name) && s.checked[c.name] === true)
     .map((c) => ({ name: c.name, kind: featureKind(s, c) }));
 }
 
@@ -355,7 +391,7 @@ function onResponse(s: AppState, r: Response): AppState {
       const csv = { headers: r.headers, rows: r.rows, columns: r.columns, warning: r.warning, preview: r.preview, reading: r.reading };
       const base = { ...s, busy: null, csv, target: null, detecting: 0, detection: null, warnings: [], task: null, wantTask: null, pending: null };
       const p = s.pending;
-      if (!p) return { ...base, checked, kinds: {} };
+      if (!p) return { ...base, checked, kinds: {}, also: [] };
       // A filtered version of the same file: put the person's choices back where they still fit.
       const kinds: Record<string, FeatureKind> = {};
       for (const c of r.columns) {
@@ -370,6 +406,7 @@ function onResponse(s: AppState, r: Response): AppState {
         filter: p.filter,
         checked,
         kinds,
+        also: target === null ? [] : p.restore.also.filter((name) => r.headers.includes(name)),
         target,
         detecting: target === null ? 0 : 1,
         wantTask: target === null ? null : p.restore.task,
@@ -492,6 +529,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         task: null,
         checked: {},
         kinds: {},
+        also: [],
         results: [],
         models: [],
         resultTask: null,
@@ -513,7 +551,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         ...s,
         busy: 'csv',
         current: e.file,
-        pending: { filter: e.filter, restore: { target: s.target, task: s.task, checked: s.checked, kinds: s.kinds } },
+        pending: { filter: e.filter, restore: { target: s.target, task: s.task, also: s.also, checked: s.checked, kinds: s.kinds } },
         // The model trained on the earlier rows stays usable; the page says which rows it saw.
         notice: null,
         error: null,
@@ -525,6 +563,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
       return {
         ...s,
         target: e.target,
+        also: [],
         detecting: s.detecting + 1,
         detection: null,
         warnings: [],
@@ -537,7 +576,8 @@ function onUi(state: AppState, e: UiEvent): AppState {
       if (!s.csv || s.busy !== null || s.training !== null || s.detecting > 0) return s;
       if (!s.csv.columns.some((c) => c.name === e.column)) return s;
       const asked = s.look.asked + 1;
-      const known = s.task !== null && s.target !== null;
+      // Several labels have no single answer per row to draw the column against.
+      const known = s.task !== null && s.task !== 'multilabel' && s.target !== null;
       return {
         ...s,
         look: { column: e.column, asked, summary: s.look.column === e.column ? s.look.summary : null },
@@ -546,7 +586,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
     }
     case 'taskChosen':
       if (!taskOptions(s).includes(e.task)) return s;
-      return { ...s, task: e.task };
+      return { ...s, task: e.task, also: e.task === 'binary' ? s.also : [] };
     case 'featureToggled':
       if (!s.csv || s.training !== null) return s;
       return { ...s, checked: { ...s.checked, [e.name]: e.checked } };
@@ -559,13 +599,36 @@ function onUi(state: AppState, e: UiEvent): AppState {
     case 'effortChosen':
       if (s.training !== null) return s;
       return { ...s, effort: e.effort };
+    case 'balanceToggled':
+      if (s.training !== null) return s;
+      return { ...s, balance: e.checked };
+    case 'alsoToggled': {
+      if (s.training !== null || !alsoOptions(s).includes(e.name)) return s;
+      const rest = s.also.filter((name) => name !== e.name);
+      return { ...s, also: e.checked ? [...rest, e.name] : rest };
+    }
+    case 'cutoffChosen': {
+      // The worker holds the models too, and takes no other request while it trains.
+      if (s.busy !== null || s.training !== null || s.resultTask !== 'binary' || s.models.length === 0) return s;
+      if (!(e.value > 0 && e.value < 1)) return s;
+      const value = Math.round(e.value * 100) / 100;
+      const models = s.models.map((m) => {
+        const { threshold: _old, ...schema } = m.schema;
+        return { ...m, schema: value === 0.5 ? schema : { ...schema, threshold: value } };
+      });
+      // Answers made with the trained model are out of date; a loaded model file is not affected.
+      const stale = s.useLoaded ? {} : { prediction: null, one: { asked: s.one.asked + 1, waiting: false, answer: null } };
+      return { ...s, models, ...stale, outbox: [{ type: 'restoreModels', models }] };
+    }
     case 'trainPressed': {
-      if (!canTrain(s) || s.target === null || s.task === null) return s;
+      const task = trainingTask(s);
+      if (!canTrain(s) || s.target === null || task === null) return s;
+      const also = alsoChosen(s);
       return {
         ...s,
         training: {
           effort: s.effort,
-          task: s.task,
+          task,
           phase: 'starting',
           trial: 0,
           engine: null,
@@ -584,7 +647,11 @@ function onUi(state: AppState, e: UiEvent): AppState {
         notice: null,
         prediction: null,
         error: null,
-        outbox: [{ type: 'train', target: s.target, task: s.task, features: featureChoices(s), effort: s.effort }],
+        outbox: [{
+          type: 'train', target: s.target, task, features: featureChoices(s), effort: s.effort,
+          ...(s.balance && task !== 'regression' ? { balance: true } : {}),
+          ...(also.length > 0 ? { labelColumns: [s.target, ...also] } : {}),
+        }],
       };
     }
     case 'stopPressed': {
@@ -629,8 +696,9 @@ function onUi(state: AppState, e: UiEvent): AppState {
         fileName: v.fileName,
         source: v.source,
         current: v.current,
-        pending: { filter: v.filter, restore: { target: v.target, task: v.task, checked: v.checked, kinds: v.kinds } },
+        pending: { filter: v.filter, restore: { target: v.target, task: v.task, also: v.also ?? [], checked: v.checked, kinds: v.kinds } },
         effort: v.effort,
+        balance: v.balance === true,
         results: v.results,
         models: v.models,
         resultTask: v.resultTask,
@@ -696,8 +764,19 @@ export function qualitySentence(s: AppState): string | null {
       : `On rows it had not seen, its guess for “${target}” was off by about ${plainNumber(r.scores.mae)} on average.`;
   }
   if (r.scores.accuracy === undefined) return null;
-  const pct = (r.scores.accuracy * 100).toLocaleString('en-US', { maximumFractionDigits: 1 });
-  return `On rows it had not seen, it got “${target}” right ${pct}% of the time.`;
+  const percent = (share: number) => (share * 100).toLocaleString('en-US', { maximumFractionDigits: 1 });
+  if (s.resultTask === 'multilabel') {
+    const labels = s.models[0]?.schema.classLabels.length ?? 0;
+    return `On rows it had not seen, it was right about each of the ${labels} labels ${percent(r.scores.accuracy)}% of the time on average.`;
+  }
+  // A cut-off chosen by hand changes how often it is right.
+  const threshold = s.models[0]?.schema.threshold;
+  const cut = r.check?.kind === 'table' ? r.check.cut : undefined;
+  if (threshold !== undefined && cut && cut.pos + cut.neg > 0) {
+    const t = tableAt(cut, threshold);
+    return `On rows it had not seen, it got “${target}” right ${percent((t[0]![0]! + t[1]![1]!) / (cut.pos + cut.neg))}% of the time.`;
+  }
+  return `On rows it had not seen, it got “${target}” right ${percent(r.scores.accuracy)}% of the time.`;
 }
 
 /** The result on screen, kept for comparison when training starts again for the same column. */
@@ -725,7 +804,7 @@ export function sessionToSave(s: AppState): SavedSession | null {
   if (!s.csv || !s.source || !s.current || s.fileName === null || s.busy !== null || s.training !== null) return null;
   return {
     fileName: s.fileName, source: s.source, current: s.current, filter: s.filter, reading: s.csv.reading,
-    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort,
+    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort, balance: s.balance, also: s.also,
     results: s.results, models: s.models, resultTask: s.resultTask, droppedRows: s.droppedRows, trainedOn: s.trainedOn,
   };
 }

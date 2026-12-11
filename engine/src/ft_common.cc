@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -160,6 +161,19 @@ int ft_dataset_create(int engine, const float* data, int rows, int cols, const f
     ds->has_labels = labels != nullptr;
     ds->cat_idx = spec.cat_idx;
     *out = new FtDataset{std::move(ds)};
+  });
+}
+
+int ft_dataset_set_weights(FtDataset* ds, const float* weights, int rows) {
+  return Guard([&] {
+    Require(ds != nullptr, "dataset is NULL");
+    Require(weights != nullptr, "weights is NULL");
+    Require(ds->impl->has_labels, "weights need a dataset with labels");
+    Require(rows == ds->impl->rows, "one weight per row is needed");
+    for (int i = 0; i < rows; ++i) {
+      if (!(weights[i] > 0.0f) || !std::isfinite(weights[i])) throw ft::Error("weights must be positive numbers");
+    }
+    ds->impl->SetWeights(weights, rows);
   });
 }
 

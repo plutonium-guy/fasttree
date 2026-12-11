@@ -14,6 +14,11 @@ test('a three-class text target trains, reports log loss and predicts one probab
     expect(r).toContain('Accuracy');
   }
 
+  // Every true grade against every given one, and how many of each were found.
+  await expect(byId(page, 'confusion').locator('tbody tr')).toHaveCount(3);
+  await expect(byId(page, 'class-scores').locator('tbody tr')).toHaveCount(3);
+  await expect(byId(page, 'cutoff')).toHaveCount(0);
+
   const out = parseCsv(await predict(page, grades('grades-new.csv', 40, 42, false), 40));
   const probs = out.header.slice(4);
   expect(out.header.slice(0, 4)).toEqual(['x', 'y', 'colour', 'prediction']);

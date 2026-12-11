@@ -26,6 +26,10 @@ const char* ft_engine_version(int engine);
 int ft_dataset_create(int engine, const float* data, int rows, int cols,
                       const float* labels, const int* cat_idx, int n_cat,
                       const FtDataset* reference, FtDataset** out);
+/* Gives every row of a dataset with labels a weight (rows floats, all positive). Call it before
+   the dataset is used to create a booster or set as a validation set. Weighted rows count that
+   much more in training and in the validation metric. */
+int ft_dataset_set_weights(FtDataset*, const float* weights, int rows);
 void ft_dataset_free(FtDataset*);
 
 /* params: "key=value" pairs separated by '\n', in the engine's own parameter names.

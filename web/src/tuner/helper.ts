@@ -1,7 +1,7 @@
 // Extra hands for the search. The libraries are built single-threaded, so more processor cores
 // are used by running whole trials side by side: each helper is another worker with its own copy
 // of the engine and the data. The tuner decides what to try; a helper only runs what it is given.
-import type { Encoded } from '../data/encode';
+import { targetsOf, type Encoded } from '../data/encode';
 import { makeSplits } from '../data/split';
 import { EngineError, isMemoryError, type Booster, type Dataset, type Engine } from '../engine/types';
 import type { EngineName, Task } from '../types';
@@ -46,26 +46,42 @@ export async function refitModel(
 ): Promise<Refit> {
   let data: Dataset | null = null;
   let booster: Booster | null = null;
+  const texts: string[] = [];
+  const importance = new Array<number>(e.cols).fill(0);
   try {
     if (ctl.stopped()) throw new Error('cancelled');
     let lastYield = ctl.now();
-    data = engine.createDataset(name, e.x, e.rows, e.cols, e.y, e.catIdx);
-    booster = engine.createBooster(name, data, engineParams(name, task, numClass, params, seed));
-    for (let r = 0; r < rounds; r++) {
-      if (ctl.stopped()) throw new Error('cancelled');
-      booster.update();
-      if (ctl.now() - lastYield >= YIELD_INTERVAL_MS) {
-        await ctl.yieldToEvents();
-        lastYield = ctl.now();
+    const targets = targetsOf(e);
+    // Several labels: one model per label, each with the same settings and rounds.
+    for (const t of targets) {
+      data = engine.createDataset(name, e.x, e.rows, e.cols, t.y, e.catIdx, undefined, t.weights);
+      booster = engine.createBooster(name, data, engineParams(name, task, numClass, params, seed));
+      for (let r = 0; r < rounds; r++) {
         if (ctl.stopped()) throw new Error('cancelled');
+        booster.update();
+        if (ctl.now() - lastYield >= YIELD_INTERVAL_MS) {
+          await ctl.yieldToEvents();
+          lastYield = ctl.now();
+          if (ctl.stopped()) throw new Error('cancelled');
+        }
       }
+      texts.push(booster.save());
+      booster.importanceGain(e.cols).forEach((g, i) => { importance[i]! += g / targets.length; });
+      booster.free();
+      booster = null;
+      data.free();
+      data = null;
     }
-    return { version: engine.version(name), modelText: booster.save(), importance: Array.from(booster.importanceGain(e.cols)) };
+    const modelText = task === 'multilabel' ? JSON.stringify(texts) : texts[0]!;
+    return { version: engine.version(name), modelText, importance };
   } finally {
     booster?.free();
     data?.free();
   }
 }
+
+/** How the rows are split: several labels are split like two answers, on the rarest label. */
+export const splitTask = (task: Task): Task => (task === 'multilabel' ? 'binary' : task);
 
 export interface HelperDeps {
   loadEngine(): Promise<Engine>;
@@ -114,7 +130,7 @@ export class HelperCore {
       let data = this.prepared.get(req.name);
       if (!data) {
         // The same seed gives the same folds as in the tuner's own worker.
-        data = prepareData(s.engine, req.name, s.e, makeSplits(s.e.y, s.task, new Rng(s.seed)), s.task, s.numClass);
+        data = prepareData(s.engine, req.name, s.e, makeSplits(s.e.y, splitTask(s.task), new Rng(s.seed)), s.task, s.numClass);
         this.prepared.set(req.name, data);
       }
       const outcome = await runTrial(s.engine, req.name, data, req.params, req.history, {

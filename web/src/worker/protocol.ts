@@ -20,7 +20,11 @@ export type Request =
   | { type: 'detectTask'; target: string }
   /** Numbers for the pictures of one column, and of how it goes with `target`. `id` comes back with them. */
   | { type: 'describe'; column: string; target: string | null; task: Task | null; id: number }
-  | { type: 'train'; target: string; task: Task; features: FeatureChoice[]; effort: Effort }
+  /**
+   * `balance` weights rare answers up. `labelColumns` (several labels from several yes/no
+   * columns): the columns predicted together, the target first.
+   */
+  | { type: 'train'; target: string; task: Task; features: FeatureChoice[]; effort: Effort; balance?: boolean; labelColumns?: string[] }
   /** `phase` is the training phase the page showed when Stop was pressed. */
   | { type: 'cancel'; phase: 'tuning' | 'finishing' }
   | { type: 'loadModel'; text: string }

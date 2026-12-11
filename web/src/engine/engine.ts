@@ -167,9 +167,10 @@ function makeEngine(M: FasttreeModule): EngineHandle {
       return M.UTF8ToString(p);
     },
 
-    createDataset(engine, x, rows, cols, y, catIdx, reference) {
+    createDataset(engine, x, rows, cols, y, catIdx, reference, weights) {
       if (x.length !== rows * cols) throw new EngineError(`x has ${x.length} values, expected ${rows * cols}`);
       if (y && y.length !== rows) throw new EngineError(`y has ${y.length} values, expected ${rows}`);
+      if (weights && (!y || weights.length !== rows)) throw new EngineError('weights need labels and one value per row');
       const ref = reference ? asDataset(reference).live() : 0;
       const ptrs: number[] = [];
       try {
@@ -187,7 +188,18 @@ function makeEngine(M: FasttreeModule): EngineHandle {
         }
         const out = alloc(ptrs, 4);
         check(M._ft_dataset_create(id(engine), xp, rows, cols, yp, cp, catIdx.length, ref, out));
-        return new WasmDataset(readPtr(out), rows, cols);
+        const ds = new WasmDataset(readPtr(out), rows, cols);
+        if (weights) {
+          try {
+            const wp = alloc(ptrs, weights.byteLength);
+            M.HEAPF32.set(weights, wp >>> 2);
+            check(M._ft_dataset_set_weights(ds.live(), wp, rows));
+          } catch (err) {
+            ds.free();
+            throw err;
+          }
+        }
+        return ds;
       } finally {
         freeAll(ptrs);
       }

@@ -1,11 +1,13 @@
 import { modelFileName, rawModelDownload } from '../model/modelFile';
+import { labelNames } from '../model/labels';
 import { SPACES } from '../tuner/spaces';
+import type { Dispatch } from './App';
 import { CheckChart } from './CheckChart';
 import { downloadText } from './download';
 import { formatNumber, knownEngineLabel, leaderboard, qualitySentence, resultsAreStale, topImportance, type AppState } from './state';
 
 /** The finished model: how good it is in plain words, what it looked at, and the details for those who want them. */
-export function Results({ state, onRevise }: { state: AppState; onRevise: () => void }) {
+export function Results({ state, dispatch, onRevise }: { state: AppState; dispatch: Dispatch; onRevise: () => void }) {
   const rows = leaderboard(state);
   const best = state.results[0];
   const bestRow = rows[0];
@@ -49,7 +51,14 @@ export function Results({ state, onRevise }: { state: AppState; onRevise: () => 
       {best.check && (
         <>
           <h3>How close it gets</h3>
-          <CheckChart check={best.check} target={bestModel?.schema.target ?? 'the column'} labels={bestModel?.schema.classLabels ?? []} />
+          <CheckChart
+            check={best.check}
+            target={bestModel?.schema.target ?? 'the column'}
+            labels={bestModel ? labelNames(bestModel.schema) : []}
+            threshold={bestModel?.schema.threshold ?? 0.5}
+            balanced={bestModel?.schema.balanced === true}
+            onThreshold={(value) => dispatch({ type: 'cutoffChosen', value })}
+          />
         </>
       )}
 
@@ -95,6 +104,8 @@ export function Results({ state, onRevise }: { state: AppState; onRevise: () => 
           <p class="hint">
             Each library's best model, checked on rows it did not learn from. {bestRow.metric} measures the size of its
             mistakes: lower is better. The starred one is used for predictions.
+            {bestModel?.schema.balanced ? ' Rare answers were weighted up, in training and in this score.' : ''}
+            {bestModel?.schema.threshold !== undefined ? ' Accuracy here is at a cut-off of 50%, not the one chosen above.' : ''}
           </p>
           <ol class="leaderboard">
             {rows.map((row) => {

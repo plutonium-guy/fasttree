@@ -47,7 +47,7 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-const TASKS: Task[] = ['regression', 'binary', 'multiclass'];
+const TASKS: Task[] = ['regression', 'binary', 'multiclass', 'multilabel'];
 
 function parseFeature(v: unknown, index: number): FeatureSpec {
   if (!isObj(v) || !isStr(v.name) || v.name === '') throw bad(`feature number ${index + 1} has no name.`);
@@ -64,7 +64,7 @@ function parseFeature(v: unknown, index: number): FeatureSpec {
 function parseSchema(v: unknown): Schema {
   if (!isObj(v)) throw bad('the description of the data columns is missing.');
   if (!isStr(v.target)) throw bad('the name of the target column is missing.');
-  if (!isStr(v.task) || !TASKS.includes(v.task as Task)) throw bad('the prediction task (regression, binary or multiclass) is missing or unknown.');
+  if (!isStr(v.task) || !TASKS.includes(v.task as Task)) throw bad('the prediction task (regression, binary, multiclass or multilabel) is missing or unknown.');
   const task = v.task as Task;
   if (!Array.isArray(v.classLabels) || !v.classLabels.every(isStr)) throw bad('the list of class labels is missing.');
   if (task !== 'regression' && v.classLabels.length === 0) throw bad('the list of class labels is empty.');
@@ -77,7 +77,36 @@ function parseSchema(v: unknown): Schema {
     seen.add(f.name);
   }
   const reading = parseReading(v.reading);
-  return { target: v.target, task, classLabels: [...(v.classLabels as string[])], features, ...(reading ? { reading } : {}) };
+  const classLabels = [...(v.classLabels as string[])];
+  let threshold: number | null = null;
+  if (v.threshold !== undefined) {
+    if (task !== 'binary' || !isNum(v.threshold) || v.threshold <= 0 || v.threshold >= 1) throw bad('the cut-off between the two answers is not valid.');
+    threshold = v.threshold;
+  }
+  const labelSource = task === 'multilabel' ? parseLabelSource(v.labelSource, classLabels) : null;
+  return {
+    target: v.target, task, classLabels, features,
+    ...(reading ? { reading } : {}),
+    ...(threshold !== null ? { threshold } : {}),
+    ...(v.balanced === true ? { balanced: true } : {}),
+    ...(labelSource ? { labelSource } : {}),
+  };
+}
+
+function parseLabelSource(v: unknown, classLabels: string[]): NonNullable<Schema['labelSource']> {
+  const wrong = () => bad('the note on where the labels come from is missing or not valid.');
+  if (!isObj(v)) throw wrong();
+  if (v.kind === 'cell') {
+    if (!isStr(v.separator) || v.separator === '') throw wrong();
+    return { kind: 'cell', separator: v.separator };
+  }
+  if (v.kind !== 'columns' || !Array.isArray(v.columns) || !v.columns.every(isStr) || !Array.isArray(v.values)) throw wrong();
+  if (v.columns.length !== classLabels.length || v.values.length !== classLabels.length) throw wrong();
+  const values = v.values.map((pair): [string, string] => {
+    if (!Array.isArray(pair) || pair.length !== 2 || !isStr(pair[0]) || !isStr(pair[1])) throw wrong();
+    return [pair[0], pair[1]];
+  });
+  return { kind: 'columns', columns: [...(v.columns as string[])], values };
 }
 
 const ORDERS: DateOrder[] = ['ymd', 'dmy', 'mdy'];
@@ -128,6 +157,17 @@ export function parseModelFile(text: string): ModelFile {
   const scores = parseScores(raw.scores);
   if (!isStr(raw.createdAt)) throw bad('the creation date is missing.');
   if (!isStr(raw.nativeModel) || raw.nativeModel === '') throw bad('the trained model itself is missing.');
+  if (schema.task === 'multilabel') {
+    let list: unknown = null;
+    try {
+      list = JSON.parse(raw.nativeModel);
+    } catch {
+      // reported below
+    }
+    if (!Array.isArray(list) || list.length !== schema.classLabels.length || !list.every((t) => isStr(t) && t !== '')) {
+      throw bad('it does not hold one trained model per label.');
+    }
+  }
   return {
     format: 'fasttree-model',
     formatVersion: 1,
@@ -152,7 +192,10 @@ export function modelFileName(m: ModelFile): string {
 }
 
 export function rawModelDownload(m: ModelFile): { filename: string; text: string; note: string } {
-  const filename = `${safeTarget(m)}.${m.engine === 'xgboost' ? 'xgboost.json' : 'lightgbm.txt'}`;
+  const several = m.schema.task === 'multilabel';
+  const filename = several
+    ? `${safeTarget(m)}.${m.engine}-labels.json`
+    : `${safeTarget(m)}.${m.engine === 'xgboost' ? 'xgboost.json' : 'lightgbm.txt'}`;
   const lines: string[] = [`Feature columns, in the order the model expects (numbered from 0):`];
   m.schema.features.forEach((f, i) => {
     lines.push(`${i}: ${f.name} (${f.kind})`);
@@ -172,13 +215,28 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
   for (const [name, order] of Object.entries(reading?.dates ?? {})) {
     lines.push('', `The columns "${name} (year)", "(month)", "(day)" and "(weekday)" come from the date column "${name}", read as ${order.split('').join('-')} (y = year, m = month, d = day). Weekday: Monday = 1 … Sunday = 7.`);
   }
-  if (m.schema.task !== 'regression') {
+  if (several) {
+    lines.push(
+      '', `This file is a JSON list of ${m.schema.classLabels.length} ${m.engine === 'xgboost' ? 'XGBoost' : 'LightGBM'} models as text, one per label, in this order:`,
+    );
+    m.schema.classLabels.forEach((c, i) => lines.push(`${i}: ${c}`));
+    lines.push('', 'Load each list entry as its own model (json.load the file, then load each string). Each one outputs the probability that a row has its label; a label is given from 0.5 on.');
+    const src = m.schema.labelSource;
+    if (src?.kind === 'columns') {
+      lines.push('', 'Each label is a column; probability is the chance of the second value:');
+      src.columns.forEach((c, i) => lines.push(`${c}: ${src.values[i]?.[0] ?? ''} / ${src.values[i]?.[1] ?? ''}`));
+    }
+  } else if (m.schema.task !== 'regression') {
     lines.push('', 'Class labels in index order:');
     m.schema.classLabels.forEach((c, i) => lines.push(`${i}: ${c}`));
   }
   if (m.schema.task === 'binary') {
     const label = m.schema.classLabels[1] ?? '';
     lines.push('', `The model outputs the probability of class 1, "${label}".`, `The "probability" column is the chance of "${label}".`);
+    if (m.schema.threshold !== undefined) lines.push(`fasttree answers "${label}" from a probability of ${m.schema.threshold} on (a cut-off chosen by hand).`);
+  }
+  if (m.schema.balanced) {
+    lines.push('', 'Trained with rare answers weighted up (each answer counts the same in total), so the probabilities lean towards rare answers and are not true frequencies.');
   }
   return { filename, text: m.nativeModel, note: lines.join('\n') };
 }

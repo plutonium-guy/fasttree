@@ -3,18 +3,84 @@ import type { Task } from '../types';
 export interface Scores { tuning: number; mae?: number; r2?: number; accuracy?: number; auc?: number; }
 
 /**
+ * For a two-answer model, what each cut-off would have given on rows it did not train on.
+ * Entry i is for the cut-off (i + 1) / 100: the second answer is given from that chance on.
+ */
+export interface CutCurve {
+  /** Rows whose true answer is the second one, and the first one. */
+  pos: number;
+  neg: number;
+  /** Second-answer rows caught, and first-answer rows wrongly called the second, per cut-off. */
+  tp: number[];
+  fp: number[];
+}
+export const CUT_STEPS = 99;
+
+/**
  * The model's answers next to the true ones, on rows it did not train on. Numbers: a sample of
- * (actual, predicted) pairs. Classes: `counts[actual][predicted]` over all those rows.
+ * (actual, predicted) pairs. Classes: `counts[actual][predicted]` over all those rows (two
+ * answers: at a cut-off of 0.5, with `cut` for every other one). Several labels: one such
+ * two-by-two table per label.
  */
 export type HoldoutCheck =
   | { kind: 'points'; actual: number[]; predicted: number[] }
-  | { kind: 'table'; counts: number[][] };
+  | { kind: 'table'; counts: number[][]; cut?: CutCurve }
+  | { kind: 'labels'; tables: number[][][] };
 
 /** Pairs kept for the picture; more would only overdraw. */
 export const CHECK_POINTS = 400;
 
+export interface CheckSet { y: Float32Array; pred: Float64Array; /** Several labels: which label this set is for. */ label?: number }
+
+/** The two-by-two table a cut-off gives: `[actual][predicted]`. */
+export function tableAt(cut: CutCurve, threshold: number): number[][] {
+  const i = Math.min(CUT_STEPS - 1, Math.max(0, Math.round(threshold * 100) - 1));
+  const tp = cut.tp[i] ?? 0;
+  const fp = cut.fp[i] ?? 0;
+  return [[cut.neg - fp, fp], [cut.pos - tp, tp]];
+}
+
+function cutCurve(sets: CheckSet[]): CutCurve {
+  // Rows per whole-percent chance, then summed from the top down.
+  const posAt = new Array<number>(CUT_STEPS + 2).fill(0);
+  const negAt = new Array<number>(CUT_STEPS + 2).fill(0);
+  let pos = 0;
+  let neg = 0;
+  for (const s of sets) {
+    for (let r = 0; r < s.y.length; r++) {
+      // The highest cut-off (in hundredths) this row still passes.
+      const step = Math.min(CUT_STEPS + 1, Math.max(0, Math.floor(s.pred[r]! * 100 + 1e-9)));
+      if (s.y[r] === 1) { pos++; posAt[step]!++; } else { neg++; negAt[step]!++; }
+    }
+  }
+  const tp = new Array<number>(CUT_STEPS).fill(0);
+  const fp = new Array<number>(CUT_STEPS).fill(0);
+  let t = posAt[CUT_STEPS + 1]!;
+  let f = negAt[CUT_STEPS + 1]!;
+  for (let i = CUT_STEPS; i >= 1; i--) {
+    t += posAt[i]!;
+    f += negAt[i]!;
+    tp[i - 1] = t;
+    fp[i - 1] = f;
+  }
+  return { pos, neg, tp, fp };
+}
+
+function twoByTwo(sets: CheckSet[]): number[][] {
+  const counts = [[0, 0], [0, 0]];
+  for (const s of sets) {
+    for (let r = 0; r < s.y.length; r++) counts[s.y[r] === 1 ? 1 : 0]![s.pred[r]! >= 0.5 ? 1 : 0]!++;
+  }
+  return counts;
+}
+
 /** Builds the check from each validation set's true values and predictions (as `computeScores` takes them). */
-export function holdoutCheck(task: Task, sets: { y: Float32Array; pred: Float64Array }[], numOutputs: number): HoldoutCheck {
+export function holdoutCheck(task: Task, sets: CheckSet[], numOutputs: number): HoldoutCheck {
+  if (task === 'multilabel') {
+    const labels = Math.max(0, ...sets.map((s) => (s.label ?? 0) + 1));
+    return { kind: 'labels', tables: Array.from({ length: labels }, (_, l) => twoByTwo(sets.filter((s) => (s.label ?? 0) === l))) };
+  }
+  if (task === 'binary') return { kind: 'table', counts: twoByTwo(sets), cut: cutCurve(sets) };
   if (task === 'regression') {
     let total = 0;
     for (const s of sets) total += s.y.length;
@@ -31,13 +97,12 @@ export function holdoutCheck(task: Task, sets: { y: Float32Array; pred: Float64A
     }
     return { kind: 'points', actual, predicted };
   }
-  const k = task === 'binary' ? 2 : numOutputs;
+  const k = numOutputs;
   const counts = Array.from({ length: k }, () => new Array<number>(k).fill(0));
   for (const s of sets) {
     for (let r = 0; r < s.y.length; r++) {
       let best = 0;
-      if (task === 'binary') best = s.pred[r]! >= 0.5 ? 1 : 0;
-      else for (let c = 1; c < k; c++) if (s.pred[r * k + c]! > s.pred[r * k + best]!) best = c;
+      for (let c = 1; c < k; c++) if (s.pred[r * k + c]! > s.pred[r * k + best]!) best = c;
       const row = counts[Math.round(s.y[r]!)];
       if (row) row[best] = (row[best] ?? 0) + 1;
     }
@@ -47,11 +112,12 @@ export function holdoutCheck(task: Task, sets: { y: Float32Array; pred: Float64A
 
 /**
  * Display scores for one validation set. `pred` holds rows * numOutputs values:
- * the prediction for regression, P(class 1) for binary, class probabilities for multiclass.
+ * the prediction for regression, P(class 1) for binary (and for one label of a several-labels
+ * task), class probabilities for multiclass.
  */
 export function computeScores(task: Task, y: Float32Array, pred: Float64Array, numOutputs: number): Omit<Scores, 'tuning'> {
   if (task === 'regression') return { mae: mae(y, pred), r2: r2(y, pred) };
-  if (task === 'binary') {
+  if (task === 'binary' || task === 'multilabel') {
     let correct = 0;
     for (let i = 0; i < y.length; i++) if ((pred[i]! >= 0.5 ? 1 : 0) === y[i]) correct++;
     const out: Omit<Scores, 'tuning'> = { accuracy: correct / y.length };
