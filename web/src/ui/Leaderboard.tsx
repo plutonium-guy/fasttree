@@ -2,10 +2,11 @@ import { modelFileName, rawModelDownload } from '../model/modelFile';
 import { labelNames } from '../model/labels';
 import { SPACES } from '../tuner/spaces';
 import type { Dispatch } from './App';
-import { CheckChart } from './CheckChart';
+import { CheckChart, hasDeeper } from './CheckChart';
 import { downloadText } from './download';
 import { Groups } from './Groups';
 import { buildReport } from './report';
+import { tilesOf } from './tiles';
 import { checkedOnSentence, formatNumber, knownEngineLabel, leaderboard, qualitySentence, resultLabel, resultsAreStale, tooGood, topImportance, type AppState } from './state';
 
 /** The finished model: how good it is in plain words, what it looked at, and the details for those who want them. */
@@ -22,19 +23,57 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
   const checked = checkedOnSentence(state);
   const suspect = tooGood(state);
   const rules = Object.entries(bestModel?.schema.monotone ?? {});
+  const tiles = tilesOf(state);
 
   return (
-    <section class="card" aria-labelledby="step-results">
-      <h2 id="step-results">Your model is ready</h2>
-      {quality && (
-        <p class="quality" data-testid="quality">
-          {quality}
-        </p>
+    <section class="card dashboard" aria-labelledby="step-results">
+      <div class="dash-head">
+        <div class="dash-title">
+          <h2 id="step-results">Your model is ready</h2>
+          {quality && (
+            <p class="quality" data-testid="quality">
+              {quality}
+            </p>
+          )}
+          <p class="hint">
+            The best of {attempts.toLocaleString('en-US')} attempts, made with {resultLabel(best)}.
+            {checked && <> <span data-testid="checked-on">{checked}</span></>}
+          </p>
+        </div>
+        <div class="dash-actions">
+          <div class="actions">
+            {bestModel && (
+              <button
+                type="button"
+                data-testid="download-best"
+                onClick={() => downloadText(modelFileName(bestModel), JSON.stringify(bestModel), 'application/json')}
+              >
+                Save the model to a file
+              </button>
+            )}
+            <button type="button" data-testid="report-button" onClick={() => downloadText(`${state.models[0]?.schema.target.replace(/[^A-Za-z0-9_-]/g, '_') || 'model'}-report.html`, buildReport(state), 'text/html')}>
+              Download a report
+            </button>
+            <button type="button" data-testid="revise-button" onClick={onRevise}>
+              Change something and train again
+            </button>
+          </div>
+          <p class="hint">A saved model can be loaded here later, on any computer, to predict without training again.</p>
+        </div>
+      </div>
+      {tiles.length > 0 && (
+        <dl class="tiles" data-testid="tiles">
+          {tiles.map((t) => (
+            <div class="tile" key={t.key} data-testid={`tile-${t.key}`}>
+              <dt>{t.label}</dt>
+              <dd>
+                <span class="tile-value">{t.value}</span>
+                <span class="tile-note">{t.note}</span>
+              </dd>
+            </div>
+          ))}
+        </dl>
       )}
-      <p class="hint">
-        The best of {attempts.toLocaleString('en-US')} attempts, made with {resultLabel(best)}.
-        {checked && <> <span data-testid="checked-on">{checked}</span></>}
-      </p>
       {suspect && (
         <p class="warning" data-testid="too-good">
           This is almost too good, and nearly all of it comes from “{suspect}”. If that column is only filled in once
@@ -68,6 +107,8 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
         </p>
       )}
 
+      <div class={`dash-grid${best.check?.kind === 'backtest' ? ' is-single' : ''}`}>
+        <div class="dash-main">
       {best.check && (
         <>
           <h3>How close it gets</h3>
@@ -78,11 +119,14 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
             threshold={bestModel?.schema.threshold ?? 0.5}
             balanced={bestModel?.schema.balanced === true}
             corrected={bestModel?.schema.calibration !== undefined}
+            parts="main"
             onThreshold={(value) => dispatch({ type: 'cutoffChosen', value })}
           />
         </>
       )}
 
+        </div>
+        <div class="dash-side">
       {importance.length > 0 && (
         <>
           <h3>What it paid most attention to</h3>
@@ -103,26 +147,21 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
         </>
       )}
 
-      <div class="actions">
-        {bestModel && (
-          <button
-            type="button"
-            data-testid="download-best"
-            onClick={() => downloadText(modelFileName(bestModel), JSON.stringify(bestModel), 'application/json')}
-          >
-            Save the model to a file
-          </button>
-        )}
-        <button type="button" data-testid="report-button" onClick={() => downloadText(`${state.models[0]?.schema.target.replace(/[^A-Za-z0-9_-]/g, '_') || 'model'}-report.html`, buildReport(state), 'text/html')}>
-          Download a report
-        </button>
-        <button type="button" data-testid="revise-button" onClick={onRevise}>
-          Change something and train again
-        </button>
-      </div>
-      <p class="hint">A saved model can be loaded here later, on any computer, to predict without training again.</p>
-
+      {best.check && hasDeeper(best.check) && (
+        <CheckChart
+            check={best.check}
+            target={bestModel?.schema.target ?? 'the column'}
+            labels={bestModel ? labelNames(bestModel.schema) : []}
+            threshold={bestModel?.schema.threshold ?? 0.5}
+            balanced={bestModel?.schema.balanced === true}
+            corrected={bestModel?.schema.calibration !== undefined}
+            parts="deeper"
+            onThreshold={(value) => dispatch({ type: 'cutoffChosen', value })}
+          />
+      )}
       <Groups state={state} dispatch={dispatch} />
+        </div>
+      </div>
 
       <details class="fold" data-testid="details">
         <summary data-testid="details-toggle">Scores, every model and the settings used</summary>

@@ -14,7 +14,15 @@ const DAY = 86_400_000;
 const iso = (start: number, i: number) => new Date(start + i * DAY).toISOString().slice(0, 10);
 const shot = async (page: import('@playwright/test').Page, name: string) => {
   const dir = process.env.FASTTREE_SHOTS;
-  if (dir) await page.screenshot({ path: `${dir}/${name}.png`, fullPage: true });
+  if (!dir) return;
+  await page.screenshot({ path: `${dir}/${name}.png`, fullPage: true });
+  // The same on a phone, in the dark.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.screenshot({ path: `${dir}/${name}-phone.png`, fullPage: true });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.setViewportSize(size);
 };
 
 /** Loans granted day after day over 400 days. */
@@ -45,6 +53,11 @@ test('loans are checked on the latest ones, the report explains three rows, and 
   await byId(page, 'train-button').click();
   await waitForResults(page);
   await expect(byId(page, 'checked-on')).toContainText('with the latest dates in “granted” (from 2022-11-19 on)');
+  // The figures a reader looks for first, in one strip.
+  await expect(byId(page, 'tile-right').locator('.tile-value')).toHaveText(/^\d+(\.\d)?%$/);
+  await expect(byId(page, 'tile-rows').locator('.tile-value')).toHaveText(/^6\d\d$/);
+  await expect(byId(page, 'tile-auc')).toBeVisible();
+  await shot(page, 'dashboard');
 
   // A cut-off can now be set in tenths of a percent at the ends of the scale.
   const slider = byId(page, 'cutoff-slider');

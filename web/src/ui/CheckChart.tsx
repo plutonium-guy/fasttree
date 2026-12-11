@@ -241,14 +241,22 @@ function Cutoff({ cut, labels, threshold, balanced, corrected, onThreshold }: { 
 }
 
 /** Class answers: per answer how many rows were found, the grid of true against given, and the cut-off for two answers. */
-function Table({ check, labels, threshold, balanced, corrected, onThreshold }: {
-  check: Extract<HoldoutCheck, { kind: 'table' }>; labels: string[]; threshold: number; balanced: boolean; corrected: boolean; onThreshold?: (v: number) => void;
+function Table({ check, labels, threshold, balanced, corrected, onThreshold, parts }: {
+  check: Extract<HoldoutCheck, { kind: 'table' }>; labels: string[]; threshold: number; balanced: boolean; corrected: boolean; onThreshold?: (v: number) => void; parts?: Parts;
 }) {
   const where = useContext(WhereContext);
   const yes = labels[1] ?? 'the second answer';
   const counts = check.cut ? tableAt(check.cut, threshold) : check.counts;
   const rows = answerRows(counts, labels).filter((r) => r.total > 0).sort((a, b) => b.total - a.total);
   const shown = rows.slice(0, 12);
+  const deeper = (
+    <>
+      {check.cut && onThreshold && <Profit cut={check.cut} yes={yes} threshold={threshold} onThreshold={onThreshold} />}
+      {check.card && <ScorecardTable card={check.card} yes={yes} />}
+      {check.reliability && <Reliability bins={check.reliability} yes={yes} corrected={corrected} balanced={balanced} />}
+    </>
+  );
+  if (parts === 'deeper') return <div class="check check-deeper">{deeper}</div>;
   return (
     <div class="check" data-testid={`${where.prefix}check-chart`}>
       {check.cut && onThreshold && <Cutoff cut={check.cut} labels={labels} threshold={threshold} balanced={balanced} corrected={corrected} onThreshold={onThreshold} />}
@@ -259,9 +267,7 @@ function Table({ check, labels, threshold, balanced, corrected, onThreshold }: {
         {rows.length > shown.length ? ` The ${shown.length} most common answers are shown.` : ''}
       </p>
       {counts.length <= GRID_MAX && <Grid counts={counts} labels={labels} />}
-      {check.cut && onThreshold && <Profit cut={check.cut} yes={yes} threshold={threshold} onThreshold={onThreshold} />}
-      {check.card && <ScorecardTable card={check.card} yes={yes} />}
-      {check.reliability && <Reliability bins={check.reliability} yes={yes} corrected={corrected} balanced={balanced} />}
+      {parts !== 'main' && deeper}
     </div>
   );
 }
@@ -281,11 +287,17 @@ function Labels({ check, labels }: { check: Extract<HoldoutCheck, { kind: 'label
   );
 }
 
-export function CheckChart({ check, target, labels, threshold = 0.5, balanced = false, corrected = false, onThreshold }: {
-  check: HoldoutCheck; target: string; labels: string[]; threshold?: number; balanced?: boolean; corrected?: boolean; onThreshold?: (v: number) => void;
+/** A dashboard shows the picture in one place and the deeper checks (money, scorecard, chances) in another. */
+export type Parts = 'main' | 'deeper';
+/** Whether a check has deeper views to show apart. */
+export const hasDeeper = (check: HoldoutCheck): boolean => check.kind === 'table' && (check.cut !== undefined || check.card !== undefined || check.reliability !== undefined);
+
+export function CheckChart({ check, target, labels, threshold = 0.5, balanced = false, corrected = false, onThreshold, parts }: {
+  check: HoldoutCheck; target: string; labels: string[]; threshold?: number; balanced?: boolean; corrected?: boolean; onThreshold?: (v: number) => void; parts?: Parts;
 }) {
+  if (parts === 'deeper' && check.kind !== 'table') return null;
   if (check.kind === 'points') return <Points check={check} target={target} />;
   if (check.kind === 'labels') return <Labels check={check} labels={labels} />;
   if (check.kind === 'backtest') return <BacktestChart check={check} target={target} />;
-  return <Table check={check} labels={labels} threshold={threshold} balanced={balanced} corrected={corrected} {...(onThreshold ? { onThreshold } : {})} />;
+  return <Table check={check} labels={labels} threshold={threshold} balanced={balanced} corrected={corrected} {...(onThreshold ? { onThreshold } : {})} {...(parts ? { parts } : {})} />;
 }

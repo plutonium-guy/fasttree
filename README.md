@@ -86,7 +86,10 @@ Open the hosted page (or your own build, see below) in a current desktop browser
      separate cells with `;`) is recognised and read correctly. The search takes Quick (about 30 seconds),
      Balanced (about 2 minutes) or Thorough (about 10 minutes).
 4. **Your model is ready.** One sentence says how good the model is on rows it had not seen: how
-   far off its guess was on average for a number, or how often it was right for a category. Below
+   far off its guess was on average for a number, or how often it was right for a category. A
+   strip of figures follows (how often right, what it finds, false alarms, AUC, KS, how many rows
+   it was checked on); on a wide screen the results are laid out as a dashboard, the picture next
+   to what drove the answers and the deeper checks. Below
    it, a picture of its guesses against the true values on those rows. For categories: per
    answer, how many of its rows were found and how often the model was right when it gave that
    answer, plus the grid of true against given answers (up to six answers). For two answers a

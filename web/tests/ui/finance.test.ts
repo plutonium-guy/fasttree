@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { ColumnInfo, TaskDetection } from '../../src/data/detect';
 import type { ModelFile } from '../../src/model/modelFile';
 import { buildReport } from '../../src/ui/report';
+import { MAX_TILES, tilesOf } from '../../src/ui/tiles';
 import { canRule, checkedOnSentence, initialState, leaderboard, reduce, resultLabel, rulesChosen, sessionToSave, tooGood, type AppState, type UiEvent } from '../../src/ui/state';
 import type { Request, Response, TrainedResult } from '../../src/worker/protocol';
 
@@ -161,5 +162,40 @@ describe('the report', () => {
     expect(g).toContain('Groups by “region”');
     expect(g).toContain('north &lt;b&gt;'); // what the file says is text, never markup
     expect(buildReport(ready())).toBe('');
+  });
+});
+
+describe('the figures at the top of a finished model', () => {
+  const by = (s: AppState) => Object.fromEntries(tilesOf(s).map((t) => [t.key, t]));
+
+  it('two answers: how often right at the cut-off in use, what is found, false alarms, and the order', () => {
+    const t = by(done());
+    // At 50%: 101 of 150 caught, 6 false alarms.
+    expect(t.right).toMatchObject({ label: 'Right', value: '90.8%' });
+    expect(t.found).toMatchObject({ label: '“yes” found', value: '67%', note: '101 of 150' });
+    expect(t.alarms).toMatchObject({ value: '6%', note: 'of the 107 times it says “yes”' });
+    expect(t.auc!.value).toBe('0.855');
+    expect(t.ks!.value).toBe('52%');
+    expect(t.rows).toMatchObject({ value: '600', note: 'rows set aside before anything was tried' });
+    expect(tilesOf(done())).toHaveLength(MAX_TILES);
+    expect(tilesOf(done())[0]!.key).toBe('right');
+    // A cut-off chosen by hand moves the first three.
+    const low = by(run(done(), { type: 'cutoffChosen', value: 0.2 }));
+    expect(low.found!.note).toBe('131 of 150');
+    expect(low.right!.value).not.toBe('90.8%');
+  });
+
+  it('says where the rows came from, and shows a number by its miss', () => {
+    expect(by(done(result('lightgbm', { checkedOn: { kind: 'test', rows: 600, latest: { column: 'granted', from: '2022-11-19' } } }))).rows!.note).toBe('latest rows, from 2022-11-19');
+    expect(by(done(result('lightgbm', { checkedOn: { kind: 'validation', rows: 150 } }))).rows!.note).toBe('rows the settings were chosen on');
+    const number = done(
+      result('xgboost', { scores: { tuning: 3, mae: 2.5, r2: 0.912 }, check: { kind: 'points', actual: [1], predicted: [1], total: 1 } as TrainedResult['check'] }),
+      { task: 'regression', classLabels: [] },
+    );
+    const t = tilesOf(number);
+    expect(t.map((x) => x.key)).toEqual(['miss', 'r2', 'rows', 'attempts']);
+    expect(t[0]).toMatchObject({ value: '2.5', note: 'in the units of “default”' });
+    expect(t[3]).toMatchObject({ value: '36', note: 'best: XGBoost' });
+    expect(tilesOf(ready())).toEqual([]);
   });
 });
