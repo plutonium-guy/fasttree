@@ -370,6 +370,17 @@ describe('stopping', () => {
     expect(s.training?.stoppedIn).toBe('finishing');
   });
 
+  it('shows the stopped-early note only when the worker says the search was cut short', () => {
+    const early = run(training(), { type: 'stopPressed' }, { ...trained, stoppedEarly: true } as Response);
+    expect(early.notice).toBe('Training was stopped early. These are the best models found so far.');
+  });
+
+  it('shows no stopped-early note when Stop was ignored and the run completed', () => {
+    const s = run(training(), { type: 'stopPressed' }, trained);
+    expect(s.notice).toBeNull();
+    expect(s.models).toHaveLength(2);
+  });
+
   it('cancelled returns to the columns step with the choices kept and no results', () => {
     const s = run(training(), { type: 'stopPressed' }, { type: 'cancelled' });
     expect(stepOf(s)).toBe('columns');

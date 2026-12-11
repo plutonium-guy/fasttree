@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "test:highmem": "FASTTREE_HIGHMEM=1 vitest run tests/engine/engine.highmem.test.ts",
     "test": "vitest run",
     "e2e": "playwright test",
     "export-models": "vitest run --config vitest.scripts.config.ts",

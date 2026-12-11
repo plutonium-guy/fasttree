@@ -16,7 +16,7 @@ function lcg(seed: number): () => number {
   };
 }
 
-describe('engine wrapper above 2 GB of heap', () => {
+describe.skipIf(process.env.FASTTREE_HIGHMEM !== '1')('engine wrapper above 2 GB of heap (opt-in: npm run test:highmem)', () => {
   it('creates a dataset, trains and predicts correctly with pointers above 2 GB', async (ctx) => {
     let engine: EngineHandle;
     try {

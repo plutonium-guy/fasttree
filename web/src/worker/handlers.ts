@@ -120,6 +120,8 @@ export class Handlers {
               })),
               droppedRows: encoded.droppedRows,
               models: this.trained,
+              // Only when the worker acted on a Stop; a Stop it ignored (already finishing) is not early.
+              ...(run.cancelled ? { stoppedEarly: true } : {}),
             });
           } catch (e) {
             if (e instanceof Error && e.message === 'cancelled') throw new Cancelled();

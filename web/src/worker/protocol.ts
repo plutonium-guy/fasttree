@@ -34,7 +34,7 @@ export type Response =
   | { type: 'csvLoaded'; headers: string[]; rows: number; columns: ColumnInfo[]; warning: string | null }
   | { type: 'taskDetected'; detection: TaskDetection }
   | { type: 'progress'; progress: TuneProgress }
-  | { type: 'trained'; results: TrainedResult[]; droppedRows: number; models: ModelFile[] }
+  | { type: 'trained'; results: TrainedResult[]; droppedRows: number; models: ModelFile[]; stoppedEarly?: boolean }
   /** Training was stopped before any model existed, or during the refit: nothing to show, nothing went wrong. */
   | { type: 'cancelled' }
   | { type: 'modelLoaded'; engine: EngineName; version: string; target: string; features: string[] }

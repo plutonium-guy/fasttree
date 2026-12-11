@@ -190,6 +190,7 @@ Pages would.
 | Command | What it checks |
 |---|---|
 | `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction, worker protocol, page state. |
+| `cd web && npm run test:highmem` | Opt-in (about 14 s and 2.5 GB of memory, skipped by `npm test`): the engine wrapper with the heap filled past 2 GB. |
 | `engine/test/parity.sh` | Builds the engine natively and to WebAssembly and compares 12 training cases (see above). Ends with `parity ok: 12 cases`. |
 | `cd web && npm run python-check` | Exports raw models from the WebAssembly build and checks them in the Python `xgboost` and `lightgbm` packages. Creates `web/scripts/.venv` with uv. Ends with `python check ok: 6 models`. |
 | `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |

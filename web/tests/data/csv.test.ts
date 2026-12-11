@@ -62,8 +62,11 @@ describe('parseCsv', () => {
     await expect(parseCsv(text)).rejects.toThrow(CsvError);
     await expect(parseCsv(text)).rejects.toThrow('Row 3 has a quotation mark that is never closed.');
   });
+  it('reports a quotation mark in the wrong place, naming the row', async () => {
+    await expect(parseCsv('a,b\n1,x\n2,"abc"d\n3,w\n')).rejects.toThrow('Row 3 has a quotation mark in the wrong place.');
+  });
   it('reports a malformed quoted cell', async () => {
-    await expect(parseCsv('a,b\n1,x\n2,"y"z\n3,w\n')).rejects.toThrow('Row 3 has a quotation mark that is never closed.');
+    await expect(parseCsv('a,b\n1,x\n2,"y"z\n3,w\n')).rejects.toThrow('Row 3 has a quotation mark in the wrong place.');
   });
   it('rejects a file that has no header row', async () => {
     const msg = 'This file seems to have no header row. Add a first row with column names and try again.';

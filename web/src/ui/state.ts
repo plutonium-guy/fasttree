@@ -294,7 +294,7 @@ function onResponse(s: AppState, r: Response): AppState {
       };
     }
     case 'trained': {
-      const stopped = s.training?.stoppedIn != null;
+      const stopped = r.stoppedEarly === true;
       return {
         ...s,
         training: null,

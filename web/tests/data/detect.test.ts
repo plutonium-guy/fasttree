@@ -27,6 +27,11 @@ describe('isMissing / parseNumber', () => {
     ];
     for (const [s, v] of cases) expect(parseNumber(s), s).toBe(v);
   });
+  it('does not read a decimal-comma value with a leading zero as thousands', () => {
+    for (const s of ['0,125', '0,875', '00,500', '-0,5', '$0,125']) expect(parseNumber(s), s).toBeNaN();
+    const ok: [string, number][] = [['1,234', 1234], ['12,345,678.9', 12345678.9], ['$1,200', 1200], ['-$1,200.50', -1200.5], ['0.125', 0.125], ['0', 0]];
+    for (const [s, v] of ok) expect(parseNumber(s), s).toBe(v);
+  });
   it('rejects malformed currency, percentages and groups', () => {
     for (const s of ['1,23', '1,2345', '1234,567', ',123', '1,,234', '3,5', '$', '%', '$%', '$5%', '-$-5', '--5', '-+5',
       '5$', '$ 5', '1,234e5', '$$5', '45%%', '%45', 'USD5', '1.234,5']) {

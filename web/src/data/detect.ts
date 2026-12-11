@@ -23,7 +23,7 @@ export function isMissing(cell: string): boolean {
  * sign, currency sign, sign (at most one of the two signs), then either well-formed thousands groups
  * (`12,345.6`) or a plain number with an optional exponent, then an optional `%`.
  */
-const NUM_RE = /^([+-]?)([$€£₹¥]?)([+-]?)(?:(\d{1,3}(?:,\d{3})+(?:\.\d*)?)|((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))(%?)$/;
+const NUM_RE = /^([+-]?)([$€£₹¥]?)([+-]?)(?:([1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?)|((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))(%?)$/;
 
 /**
  * Reads a cell as a number, or NaN. Accepts a leading currency sign ($ € £ ₹ ¥, before or after

@@ -39,7 +39,11 @@ export function App() {
 
   useEffect(() => {
     // A file dropped outside the drop boxes would otherwise make the browser open it and leave the page.
-    const block = (e: DragEvent) => e.preventDefault();
+    const block = (e: DragEvent) => {
+      // Leave a drop onto a file input alone, so the browser can fill it.
+      if (e.target instanceof HTMLInputElement && e.target.type === 'file') return;
+      e.preventDefault();
+    };
     window.addEventListener('dragover', block);
     window.addEventListener('drop', block);
     return () => {

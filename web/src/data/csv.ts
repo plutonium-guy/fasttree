@@ -48,8 +48,11 @@ export async function parseCsv(input: string | File): Promise<Table> {
   });
   // An unclosed quote swallows the rest of the file into one cell: report it rather than load it.
   for (const err of result.errors) {
-    if (err.code === 'MissingQuotes' || err.code === 'InvalidQuotes') {
+    if (err.code === 'MissingQuotes') {
       throw new CsvError(`Row ${(err.row ?? 0) + 1} has a quotation mark that is never closed.`);
+    }
+    if (err.code === 'InvalidQuotes') {
+      throw new CsvError(`Row ${(err.row ?? 0) + 1} has a quotation mark in the wrong place.`);
     }
   }
   const data = result.data;
