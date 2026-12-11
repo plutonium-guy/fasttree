@@ -1,4 +1,5 @@
 import type { FeatureSpec, Schema } from '../data/encode';
+import type { ForecastSpec } from '../data/forecast';
 import type { DateOrder, Reading } from '../data/reading';
 import type { Scores } from '../tuner/metrics';
 import type { Params } from '../tuner/spaces';
@@ -90,6 +91,36 @@ function parseSchema(v: unknown): Schema {
     ...(threshold !== null ? { threshold } : {}),
     ...(v.balanced === true ? { balanced: true } : {}),
     ...(labelSource ? { labelSource } : {}),
+    ...(v.forecast !== undefined ? { forecast: parseForecast(v.forecast, task) } : {}),
+  };
+}
+
+function parseForecast(v: unknown, task: Task): ForecastSpec {
+  const wrong = () => bad('the notes on how it forecasts are not valid.');
+  const whole = (x: unknown): x is number => isNum(x) && Number.isInteger(x) && x >= 0;
+  if (task !== 'regression' || !isObj(v) || !isStr(v.date) || !(v.series === null || isStr(v.series))) throw wrong();
+  if (!whole(v.horizon) || v.horizon < 1 || !ORDERS.includes(v.order as DateOrder)) throw wrong();
+  const step = v.step;
+  if (!isObj(step) || (step.unit !== 'day' && step.unit !== 'month' && step.unit !== 'weekday') || !whole(step.n) || step.n < 1) throw wrong();
+  const list = (x: unknown, ok: (e: unknown) => boolean) => Array.isArray(x) && x.every(ok);
+  if (!list(v.offsets, whole) || !list(v.windows, whole) || !list(v.carried, isStr) || !list(v.calendar, isStr)) throw wrong();
+  let band: [number, number] | null = null;
+  if (v.band !== undefined) {
+    if (!Array.isArray(v.band) || v.band.length !== 2 || !v.band.every(isNum)) throw wrong();
+    band = [v.band[0] as number, v.band[1] as number];
+  }
+  const pairOk = (x: unknown): x is [number, number] => Array.isArray(x) && x.length === 2 && x.every(isNum);
+  let bands: Record<string, [number, number]> | null = null;
+  if (v.bands !== undefined) {
+    if (!isObj(v.bands) || !Object.values(v.bands).every(pairOk)) throw wrong();
+    bands = Object.fromEntries(Object.entries(v.bands).map(([k, p]) => [k, [(p as number[])[0]!, (p as number[])[1]!]]));
+  }
+  return {
+    date: v.date, series: v.series, horizon: v.horizon, order: v.order as DateOrder,
+    step: step.unit === 'weekday' ? { unit: 'weekday', n: 1 } : { unit: step.unit, n: step.n },
+    offsets: [...(v.offsets as number[])], windows: [...(v.windows as number[])], carried: [...(v.carried as string[])], calendar: [...(v.calendar as string[])],
+    ...(band ? { band } : {}),
+    ...(bands ? { bands } : {}),
   };
 }
 
@@ -234,6 +265,15 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
     const label = m.schema.classLabels[1] ?? '';
     lines.push('', `The model outputs the probability of class 1, "${label}".`, `The "probability" column is the chance of "${label}".`);
     if (m.schema.threshold !== undefined) lines.push(`fasttree answers "${label}" from a probability of ${m.schema.threshold} on (a cut-off chosen by hand).`);
+  }
+  const f = m.schema.forecast;
+  if (f) {
+    lines.push(
+      '', `This is a forecasting model. It looks ${f.horizon} steps ahead and outputs the CHANGE of "${m.schema.target}" since ${f.horizon} steps before the moment it forecasts: add that earlier value to get the forecast.`,
+      'Its columns are built from the history, per series in date order:',
+      `"${m.schema.target}, N back": the value N steps before. "average of W up to ${f.horizon} back": the mean of the W values ending ${f.horizon} steps before. "change over 1 up to ${f.horizon} back": that value minus the one before it.`,
+      `"X, ${f.horizon} back": another column as it was ${f.horizon} steps before. Calendar columns are those of the forecast date itself.`,
+    );
   }
   if (m.schema.balanced) {
     lines.push('', 'Trained with rare answers weighted up (each answer counts the same in total), so the probabilities lean towards rare answers and are not true frequencies.');

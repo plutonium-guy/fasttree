@@ -864,3 +864,52 @@ describe('rare answers, more yes/no columns, and the cut-off', () => {
     expect(run(moved, { type: 'trainPressed' }, { type: 'cutoffChosen', value: 0.3 }).outbox).toEqual([]);
   });
 });
+
+describe('forecasting', () => {
+  const COLS: ColumnInfo[] = [col('day', 'skip'), col('shop', 'categorical'), col('sales', 'numeric'), { ...col('day (month)', 'numeric'), derivedFrom: 'day' }];
+  const start = (dates: Record<string, 'ymd'> = { day: 'ymd' }): AppState =>
+    run(
+      initialState,
+      { type: 'csvChosen', file: csvFile },
+      { type: 'csvLoaded', headers: ['day', 'shop', 'sales'], rows: 600, columns: COLS, warning: null, preview: [], reading: { decimalComma: [], dates } },
+      { type: 'targetChosen', target: 'sales' },
+      { type: 'taskDetected', detection: regression, warnings: [] },
+    );
+  const trainRequest = (s: AppState) => {
+    const req = run(s, { type: 'trainPressed' }).outbox[0];
+    if (req?.type !== 'train') throw new Error('no train request');
+    return req;
+  };
+
+  it('is sent with the training only when switched on, with the first date column unless another is chosen', () => {
+    expect(trainRequest(start()).forecast).toBeUndefined();
+    const on = run(start(), { type: 'forecastChanged', change: { on: true } });
+    expect(trainRequest(on).forecast).toEqual({ date: 'day', series: null, horizon: 7 });
+    const more = run(on, { type: 'forecastChanged', change: { series: 'shop', horizon: 3 } });
+    expect(trainRequest(more).forecast).toEqual({ date: 'day', series: 'shop', horizon: 3 });
+    expect(sessionToSave(more)?.forecast).toEqual({ on: true, date: null, series: 'shop', horizon: 3 });
+  });
+
+  it('needs a date column and a whole number of steps', () => {
+    const none = run(start({}), { type: 'forecastChanged', change: { on: true } });
+    expect(trainRequest(none).forecast).toBeUndefined();
+    const bad = run(start(), { type: 'forecastChanged', change: { on: true, horizon: 2.5 } });
+    expect(canTrain(bad)).toBe(false);
+    expect(run(bad, { type: 'trainPressed' }).outbox).toEqual([]);
+  });
+
+  it('a forecasting model takes a history file, or the data on screen', () => {
+    const spec = { date: 'day', series: null, horizon: 7, order: 'ymd' as const, step: { unit: 'day' as const, n: 1 }, offsets: [0], windows: [], carried: [], calendar: [] };
+    const fm = (engine: 'xgboost' | 'lightgbm'): ModelFile => ({ ...model(engine), schema: { target: 'sales', task: 'regression', classLabels: [], features: [], forecast: spec } });
+    const done = run(start(), { type: 'forecastChanged', change: { on: true } }, { type: 'trainPressed' }, {
+      type: 'trained', droppedRows: 7, models: [fm('lightgbm')],
+      results: [{ ...result('lightgbm', 2), check: { kind: 'backtest', series: null, when: ['2024-01-01'], actual: [1], predicted: [1.5], mae: 3.21, naiveMae: 9, ahead: '1 week' } }],
+    });
+    expect(qualitySentence(done)).toBe('Forecasting “sales” 1 week ahead, on the latest part of the history it had not seen, it was off by about 3.21 on average.');
+    expect(run(done, { type: 'forecastPressed' })).toMatchObject({ busy: 'predict', outbox: [{ type: 'forecast', modelIndex: 0 }] });
+    const f = new File(['x'], 'newer.csv');
+    expect(run(done, { type: 'predictFileChosen', file: f }).outbox).toEqual([{ type: 'forecast', modelIndex: 0, file: f }]);
+    // Not for a model that does not forecast.
+    expect(run(ready(), { type: 'forecastPressed' }).outbox).toEqual([]);
+  });
+});

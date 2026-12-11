@@ -1,7 +1,9 @@
 import type { Task } from '../types';
 import type { Table } from './csv';
 import { classLabelsOf, isMissing, labelsOfCell, parseNumber, severalLabels, usableLabels, MAX_LABELS, MIN_LABEL_ROWS } from './detect';
+import type { ForecastSpec } from './forecast';
 import type { Reading } from './reading';
+import type { Fold } from './split';
 
 export interface FeatureSpec {
   name: string;
@@ -27,6 +29,11 @@ export interface Schema {
    * column's [no, yes] text.
    */
   labelSource?: { kind: 'cell'; separator: string } | { kind: 'columns'; columns: string[]; values: [string, string][] };
+  /**
+   * A forecasting model: the features are built from the history of `target` (see data/forecast.ts),
+   * and what the model gives is the change since `horizon` steps before.
+   */
+  forecast?: ForecastSpec;
 }
 /** One yes/no question of a several-labels task: 1 where the row has the label. */
 export interface LabelTarget { y: Float32Array; weights?: Float32Array }
@@ -39,6 +46,8 @@ export interface Encoded {
   weights?: Float32Array;
   /** Several labels: one entry per label, in `classLabels` order. */
   labels?: LabelTarget[];
+  /** How to split the rows for validation, where a random split would be wrong (forecasting: the latest rows check). */
+  folds?: Fold[];
 }
 
 export class DataError extends Error {

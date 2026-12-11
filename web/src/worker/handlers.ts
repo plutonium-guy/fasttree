@@ -1,11 +1,14 @@
 import { CsvError, parseCsv, type Table } from '../data/csv';
 import { describeColumn } from '../data/describe';
 import { detectColumns, detectTask, sizeWarning } from '../data/detect';
-import { DataError, buildSchema, encodeTraining, withBalance, type Schema } from '../data/encode';
+import { DataError, buildSchema, encodeTraining, withBalance, type Encoded, type Schema } from '../data/encode';
+import { trainingTable, type TrainingTable } from '../data/forecast';
+import type { Reading } from '../data/reading';
+import { backtest } from '../tuner/backtest';
 import { describeSplitError } from '../data/split';
 import { EngineError, isMemoryError, type Engine } from '../engine/types';
 import { ModelFileError, buildModelFile, parseModelFile, type ModelFile } from '../model/modelFile';
-import { predictOne, predictTable } from '../model/predict';
+import { forecastNext, predictOne, predictTable } from '../model/predict';
 import { fileColumns, writtenCells } from '../data/reading';
 import { dataWarnings } from '../data/warnings';
 import { RemoteHelper, helperCount, type Helper, type HelperPort } from '../tuner/helper';
@@ -115,11 +118,22 @@ export class Handlers {
           const helpers: Helper[] = [];
           try {
             const t = this.requireTable();
-            const built = buildSchema(t, req.target, req.task, req.features, req.labelColumns);
-            const balance = req.balance === true && req.task !== 'regression';
-            schema = balance ? { ...built, balanced: true } : built;
-            const plain = encodeTraining(t, schema);
-            const encoded = balance ? withBalance(plain, schema) : plain;
+            let encoded: Encoded;
+            let history: TrainingTable | null = null;
+            if (req.forecast) {
+              if (req.task !== 'regression') throw new RequestError('Only a number can be forecast.');
+              // Learn from rows built out of the history, and check on its latest part.
+              history = trainingTable(t, req.target, req.forecast, req.features);
+              const built = buildSchema(history.table, req.target, 'regression', history.features);
+              schema = { ...built, forecast: history.spec, ...readingOf(t, req.target, history) };
+              encoded = { ...encodeTraining(history.table, schema), droppedRows: history.dropped, folds: [history.fold] };
+            } else {
+              const built = buildSchema(t, req.target, req.task, req.features, req.labelColumns);
+              const balance = req.balance === true && req.task !== 'regression';
+              schema = balance ? { ...built, balanced: true } : built;
+              const plain = encodeTraining(t, schema);
+              encoded = balance ? withBalance(plain, schema) : plain;
+            }
             // Every label trains on its own copy of the rows, in both libraries at once.
             if (encoded.labels && encoded.x.byteLength * encoded.labels.length * LABEL_COPIES > LABEL_MEMORY) {
               throw new DataError(`${encoded.labels.length} labels on this much data need more memory than the browser gives a page. Predict fewer labels at once, or use fewer rows or columns.`);
@@ -150,7 +164,20 @@ export class Handlers {
             });
             const s = schema;
             const createdAt = new Date().toISOString();
-            this.trained = results.map((r) => buildModelFile(r, s, createdAt));
+            const schemas = results.map(() => s);
+            if (history && s.forecast) {
+              // Forecast the held-back end of the history once more, keeping every row with its date.
+              for (const [i, r] of results.entries()) {
+                const b = await backtest(engine, r.engine, encoded, history.fold, r.params, r.rounds, SEED, history, {
+                  now: this.deps.now, yieldToEvents: this.deps.yieldToEvents, stopped: () => run.discard,
+                });
+                r.check = b.check;
+                // The search's own numbers are about the change; these are about the value itself.
+                r.scores = { tuning: r.scores.tuning, mae: b.check.mae };
+                schemas[i] = { ...s, forecast: { ...s.forecast, ...(b.band ? { band: b.band } : {}), ...(Object.keys(b.bands).length > 0 ? { bands: b.bands } : {}) } };
+              }
+            }
+            this.trained = results.map((r, i) => buildModelFile(r, schemas[i]!, createdAt));
             post({
               type: 'trained',
               results: results.map((r) => ({
@@ -185,6 +212,13 @@ export class Handlers {
         }
         case 'restoreModels': {
           this.trained = req.models;
+          return;
+        }
+        case 'forecast': {
+          const m = this.modelFor(req.modelIndex);
+          const t = req.file ? await parseCsv(req.file, m.schema.reading ?? {}, true) : this.requireTable();
+          const engine = await this.engine();
+          post({ type: 'predicted', result: forecastNext(engine, m, t) });
           return;
         }
         case 'predictOne': {
@@ -237,6 +271,18 @@ export class Handlers {
     }
     return this.enginePromise;
   }
+}
+
+/** How a later history file must be read for this forecasting model: its dates and decimal commas. */
+function readingOf(t: Table, target: string, h: TrainingTable): { reading: Reading } {
+  const used = new Set([target, ...h.spec.carried]);
+  const dates: Reading['dates'] = { [h.spec.date]: h.spec.order };
+  for (const name of h.spec.carried) {
+    const source = t.derived?.[name];
+    const order = source === undefined ? undefined : t.reading?.dates[source];
+    if (source !== undefined && order) dates[source] = order;
+  }
+  return { reading: { decimalComma: (t.reading?.decimalComma ?? []).filter((name) => used.has(name)), dates } };
 }
 
 function toErrorResponse(e: unknown, schema: Schema | null): Response {

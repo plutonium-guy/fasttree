@@ -130,7 +130,7 @@ export class HelperCore {
       let data = this.prepared.get(req.name);
       if (!data) {
         // The same seed gives the same folds as in the tuner's own worker.
-        data = prepareData(s.engine, req.name, s.e, makeSplits(s.e.y, splitTask(s.task), new Rng(s.seed)), s.task, s.numClass);
+        data = prepareData(s.engine, req.name, s.e, s.e.folds ?? makeSplits(s.e.y, splitTask(s.task), new Rng(s.seed)), s.task, s.numClass);
         this.prepared.set(req.name, data);
       }
       const outcome = await runTrial(s.engine, req.name, data, req.params, req.history, {

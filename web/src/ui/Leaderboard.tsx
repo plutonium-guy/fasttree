@@ -44,7 +44,9 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
       {state.droppedRows > 0 && (
         <p class="warning">
           {state.droppedRows.toLocaleString('en-US')} {state.droppedRows === 1 ? 'row was' : 'rows were'} left out
-          because the column to predict was empty or unreadable there.
+          {best.check?.kind === 'backtest'
+            ? ': the first rows of a history have nothing to look back to, and rows without a date or a value cannot be placed in time.'
+            : ' because the column to predict was empty or unreadable there.'}
         </p>
       )}
 

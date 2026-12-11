@@ -3,6 +3,7 @@
 import type { ColumnSummary } from '../data/describe';
 import type { ColumnInfo, TaskDetection } from '../data/detect';
 import type { Schema } from '../data/encode';
+import type { ForecastChoice } from '../data/forecast';
 import type { Reading } from '../data/reading';
 import type { DataWarning } from '../data/warnings';
 import type { ModelFile } from '../model/modelFile';
@@ -24,12 +25,16 @@ export type Request =
    * `balance` weights rare answers up. `labelColumns` (several labels from several yes/no
    * columns): the columns predicted together, the target first.
    */
-  | { type: 'train'; target: string; task: Task; features: FeatureChoice[]; effort: Effort; balance?: boolean; labelColumns?: string[] }
+  | { type: 'train'; target: string; task: Task; features: FeatureChoice[]; effort: Effort; balance?: boolean; labelColumns?: string[];
+      /** A number over time: learn from the history and forecast ahead. */
+      forecast?: ForecastChoice }
   /** `phase` is the training phase the page showed when Stop was pressed. */
   | { type: 'cancel'; phase: 'tuning' | 'finishing' }
   | { type: 'loadModel'; text: string }
   /** `reasons` adds a column saying what moved each answer most. */
   | { type: 'predict'; modelIndex: number | 'loaded'; file: File; reasons?: boolean }
+  /** A forecasting model: the moments after the end of the history in `file`, or of the data on screen when absent. Answered with `predicted`. */
+  | { type: 'forecast'; modelIndex: number | 'loaded'; file?: File }
   /** One row typed in by hand: a cell of text per feature name. `id` comes back with the answer. */
   | { type: 'predictOne'; modelIndex: number | 'loaded'; values: Record<string, string>; id: number }
   /** Puts back models trained earlier (kept by the page across a reload). No response. */

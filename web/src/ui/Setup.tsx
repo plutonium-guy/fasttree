@@ -3,7 +3,8 @@ import type { Task } from '../types';
 import type { Dispatch } from './App';
 import { DataCharts } from './DataCharts';
 import { FilterPanel } from './FilterPanel';
-import { alsoChosen, alsoOptions, canTrain, featureChoices, featureKind, taskOptions, type AppState, type FeatureKind } from './state';
+import { MAX_HORIZON } from '../data/forecast';
+import { alsoChosen, alsoOptions, canForecast, dateColumns, forecastChoice, seriesOptions, canTrain, featureChoices, featureKind, taskOptions, type AppState, type FeatureKind } from './state';
 
 const TASK_LABELS: Record<Task, string> = {
   regression: 'a number',
@@ -23,6 +24,10 @@ function understood(s: AppState): string | null {
   const d = s.detection;
   if (!d || !d.ok || s.task === null || s.target === null) return null;
   const name = `“${s.target}”`;
+  const forecast = forecastChoice(s);
+  if (forecast) {
+    return `${name} holds numbers over time, so the model will forecast it ${forecast.horizon} ${forecast.horizon === 1 ? 'step' : 'steps'} ahead from its own history${forecast.series !== null ? `, separately for each “${forecast.series}”` : ''}.`;
+  }
   if (s.task === 'regression') return `${name} holds numbers, so the model will predict a number.`;
   if (s.task === 'multilabel' && d.multi) {
     return `${name} lists several labels per row (${d.multi.labels.length} different labels, separated by “${d.multi.separator}”), so the model will say for each label whether a row has it. A row with an empty cell has none of them.`;
@@ -209,6 +214,92 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
         </details>
       )}
 
+      {canForecast(state) && (
+        <details class="fold" open={state.forecast.on}>
+          <summary data-testid="forecast-toggle">Forecast it over time</summary>
+          <div class="fold-body">
+            <div class="column-choice">
+              <input
+                id="forecast-on"
+                type="checkbox"
+                data-testid="forecast-on"
+                checked={state.forecast.on}
+                disabled={locked}
+                onChange={(e) => dispatch({ type: 'forecastChanged', change: { on: e.currentTarget.checked } })}
+              />
+              <label for="forecast-on">
+                <span class="column-name">The rows are a history: forecast future values of “{state.target}”</span>
+              </label>
+            </div>
+            <p class="hint">
+              For values that follow one another in time, such as sales per day or a balance per month, with one row
+              per date. The model then learns from earlier values and is checked on the latest part of the history,
+              which it never sees while learning. Without this, rows are mixed at random and a model of a history looks
+              better than it is.
+            </p>
+            {state.forecast.on && (
+              <>
+                <div class="field-row">
+                  <label for="forecast-date">Dates are in</label>
+                  <select
+                    id="forecast-date"
+                    data-testid="forecast-date"
+                    disabled={locked}
+                    value={forecastChoice(state)?.date ?? ''}
+                    onChange={(e) => dispatch({ type: 'forecastChanged', change: { date: e.currentTarget.value } })}
+                  >
+                    {dateColumns(state).map((h) => (
+                      <option key={h} value={h}>
+                        {h}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div class="field-row">
+                  <label for="forecast-series">Separate histories</label>
+                  <select
+                    id="forecast-series"
+                    data-testid="forecast-series"
+                    disabled={locked}
+                    value={forecastChoice(state)?.series ?? ''}
+                    onChange={(e) => dispatch({ type: 'forecastChanged', change: { series: e.currentTarget.value === '' ? null : e.currentTarget.value } })}
+                  >
+                    <option value="">No: the whole file is one history</option>
+                    {seriesOptions(state).map((h) => (
+                      <option key={h} value={h}>
+                        One per “{h}”
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div class="field-row">
+                  <label for="forecast-horizon">Look ahead</label>
+                  <input
+                    id="forecast-horizon"
+                    type="number"
+                    min={1}
+                    max={MAX_HORIZON}
+                    step={1}
+                    data-testid="forecast-horizon"
+                    disabled={locked}
+                    value={state.forecast.horizon}
+                    onInput={(e) => dispatch({ type: 'forecastChanged', change: { horizon: Number(e.currentTarget.value) } })}
+                  />
+                  <span class="hint">steps. A step is the distance between two rows of a history: a day in daily data, a month in monthly data.</span>
+                </div>
+                <p class="hint">
+                  It forecasts every step up to that one, each from values at least that many steps old, so choose
+                  the look-ahead you need and no more. Steps are rows: daily data without weekends is read as
+                  working days, and missing dates should be filled first. The ticked
+                  columns below are used as they were that many steps earlier; the date’s own month, weekday and so on
+                  are those of the day being forecast.
+                </p>
+              </>
+            )}
+          </div>
+        </details>
+      )}
+
       <div class="actions train-actions">
         <button type="button" class="primary big" data-testid="train-button" disabled={!canTrain(state)} onClick={() => dispatch({ type: 'trainPressed' })}>
           Train the model
@@ -331,6 +422,7 @@ function trainHint(s: AppState, featureCount: number): string {
   if (s.target === null) return 'First choose the column to predict.';
   if (s.detecting > 0) return 'Looking at the column…';
   if (s.task === null) return 'Choose a different column to predict.';
+  if (s.forecast.on && forecastChoice(s) !== null) return `Look ahead a whole number of steps, from 1 to ${MAX_HORIZON}.`;
   if (featureCount === 0) return 'Tick at least one column to learn from.';
   return '';
 }

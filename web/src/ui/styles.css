@@ -1183,3 +1183,19 @@ progress {
 .chances li.is-given .chance-label { font-weight: 700; }
 .chance-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chance-value { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---------- Lines over time: the backtest and the forecast ---------- */
+.time-chart { margin: 0.5rem 0 0; }
+.time-chart svg { width: 100%; max-width: 46rem; height: auto; display: block; }
+.time-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.time-line.is-actual { stroke: var(--muted); }
+.time-line.is-forecast { stroke: var(--action); }
+.time-dot { fill: transparent; stroke: none; }
+.time-dot:hover { fill: var(--ink); }
+.time-band { fill: color-mix(in srgb, var(--action) 16%, transparent); stroke: none; }
+.chart-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; padding: 0; margin: 0 0 0.4rem; font-size: 0.9rem; }
+.chart-legend li { display: flex; align-items: center; gap: 0.4rem; }
+.legend-mark { display: inline-block; width: 1.4rem; height: 0; border-top: 3px solid var(--muted); border-radius: 2px; }
+.legend-mark.is-forecast { border-top-color: var(--action); }
+.legend-mark.is-band { height: 0.8rem; border-top: none; background: color-mix(in srgb, var(--action) 16%, transparent); }
+.forecasts h4 { margin: 1rem 0 0.2rem; }

@@ -1,6 +1,7 @@
 // The model's answers next to the true ones, on rows it had not seen.
 import { useState } from 'preact/hooks';
 import { CUT_STEPS, tableAt, type CutCurve, type HoldoutCheck } from '../tuner/metrics';
+import { BacktestChart } from './ForecastChart';
 import { plainNumber } from './state';
 
 const SIZE = 300;
@@ -272,5 +273,6 @@ export function CheckChart({ check, target, labels, threshold = 0.5, balanced = 
 }) {
   if (check.kind === 'points') return <Points check={check} target={target} />;
   if (check.kind === 'labels') return <Labels check={check} labels={labels} />;
+  if (check.kind === 'backtest') return <BacktestChart check={check} target={target} />;
   return <Table check={check} labels={labels} threshold={threshold} balanced={balanced} {...(onThreshold ? { onThreshold } : {})} />;
 }

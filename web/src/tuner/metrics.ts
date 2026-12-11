@@ -25,7 +25,16 @@ export const CUT_STEPS = 99;
 export type HoldoutCheck =
   | { kind: 'points'; actual: number[]; predicted: number[] }
   | { kind: 'table'; counts: number[][]; cut?: CutCurve }
-  | { kind: 'labels'; tables: number[][][] };
+  | { kind: 'labels'; tables: number[][][] }
+  /**
+   * Forecasting: the latest part of the history, never trained on, next to what the model would
+   * have forecast for it `horizon` steps earlier. `when`/`actual`/`predicted` are one series
+   * (`series` names it when there are several); `mae` and `naiveMae` cover all of them.
+   * `naiveMae`: how far off it is to repeat the value from `horizon` steps before.
+   */
+  | { kind: 'backtest'; series: string | null; when: string[]; actual: number[]; predicted: number[]; mae: number; naiveMae: number; ahead: string;
+      /** Held-back rows the numbers rest on, and dates missing inside the histories. Absent in older results. */
+      rows?: number; gaps?: number };
 
 /** Pairs kept for the picture; more would only overdraw. */
 export const CHECK_POINTS = 400;

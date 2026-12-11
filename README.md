@@ -31,6 +31,13 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    minutes unless you change that, runs in the background, and the page stays responsive. You can
    **finish now with the best so far** at any time.
 
+   **Forecast it over time.** When the column is a number and the file has a date column, the
+   rows can be treated as a history (sales per day, revenue per month, one row per date): tick
+   the box, say which column holds the dates, whether the file holds several histories (one per
+   shop, product, account…), and how many steps to look ahead. The model then learns from
+   earlier values of the column and is checked on the latest fifth of the history, which it never
+   sees while learning.
+
    Before training the page points out what is **worth a look**: a column that gives the answer
    away almost exactly (often one that is only filled in once the answer is known), very few
    rows, an answer that is very rare, or many empty answers. None of these stops training.
@@ -69,7 +76,12 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    accuracy and AUC), the number of settings tried, **Raw model for Python** (the library's own
    model file), and the ranges searched with the settings chosen. **Change something and train
    again** brings the choices back.
-5. **Use the model.** **Try one by hand**: type the values of one row and the answer appears at
+   For a forecast the picture is the held-back end of the history next to what the model would
+   have forecast for it, and the sentence compares its misses with simply repeating the value
+   from that many steps earlier.
+5. **Use the model.** A forecasting model gives the next steps after the end of a history: the
+   data on screen, or a newer file with the same columns. You get a chart per series and a file
+   with the date, the forecast and the range it usually lands in. For other models: **Try one by hand**: type the values of one row and the answer appears at
    once, with **why**: which columns moved it and by how much (exact SHAP values computed by the
    library itself). For a whole file, choose a CSV, Excel or Parquet file with the same feature
    columns (order does not matter, extra
@@ -154,8 +166,17 @@ What has been measured:
   are not true frequencies; its log loss is the weighted one.
 - **Why an answer.** For categories the amounts are in the model's own score (log-odds), so the
   page shows direction and relative size, not units.
-- **No GPU**, no distributed training, no ranking objectives, no time-series handling, and no text
-  feature engineering.
+- **Forecasting.** One row per date in each series, evenly spaced (days, weeks, months; times of
+  day are not used). A step is one row; gaps are not filled, so a missing date shifts what "7
+  back" means. One model serves every step up to the look-ahead and uses only values at least
+  that many steps old, so the nearest steps are forecast more cautiously than they could be.
+  The range is the 10th to 90th percentile of the misses on the held-back history, the same for
+  every step. Other columns are used as they were at the time of the forecast, not as planned
+  future values (a known future promotion cannot be given). Classification over time is not
+  offered. A forecast extends past patterns: it knows nothing of events that have not happened
+  before, and for prices on a market it will rarely beat repeating the last value; the page
+  says so when that is the case.
+- **No GPU**, no distributed training, no ranking objectives, and no text feature engineering.
 - **No CatBoost.** It was considered and dropped before a WebAssembly build was attempted; the
   project uses the two libraries that were shown to compile from unmodified source.
 - **Browsers.** Current desktop Chrome, Edge, Firefox and Safari, with WebAssembly SIMD and
@@ -167,6 +188,11 @@ What has been measured:
   log loss (`binary:logistic`, `binary`). Several categories: multi-class log loss
   (`multi:softprob`, `multiclass`). Several labels: one two-answer model per label; a trial
   trains them all and is scored by their mean log loss.
+- **Forecasts.** The history becomes ordinary rows: the value H, H+1, … steps back (H is the
+  look-ahead), averages over 3, 7, 14 and 28 steps ending H back, the last change, the other
+  columns as they were H back, the calendar of the date itself, and the series. The model
+  predicts the change since H steps back, so a series that keeps rising can be followed beyond
+  the values seen in training. Validation is one split in time: the latest 20% of the dates.
 - **Validation.** Under 2,000 rows: 5-fold cross-validation; otherwise one 80/20 hold-out split.
   Splits are stratified for classification. The splits and the samplers are seeded (42), but
   because the search is limited by time, the number of settings tried, and so the final model, can
@@ -267,11 +293,11 @@ most runs take a couple of minutes).
 
 | Command | What it checks |
 |---|---|
-| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction and its reasons, decimal commas and dates, data warnings, graph numbers, helper workers, several labels, weighted rare answers, the cut-off, worker protocol, filter conditions, page state. |
+| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction and its reasons, decimal commas and dates, data warnings, graph numbers, helper workers, several labels, weighted rare answers, the cut-off, forecasting (one and several series, steps in time), worker protocol, filter conditions, page state. |
 | `cd web && npm run test:highmem` | Opt-in (about 14 s and 2.5 GB of memory, skipped by `npm test`): the engine wrapper with the heap filled past 2 GB. |
 | `engine/test/parity.sh` | Builds the engine natively and to WebAssembly and compares 12 training cases (see above). Ends with `parity ok: 12 cases`. |
 | `cd web && npm run python-check` | Exports raw models from the WebAssembly build and checks them in the Python `xgboost` and `lightgbm` packages. Creates `web/scripts/.venv` with uv. Ends with `python check ok: 6 models`. |
-| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), graphs, a row typed by hand, the "why" column, a reload that keeps the session, Excel and Parquet files, decimal commas, the give-away warning, working offline, several labels in one column and several yes/no columns, weighting rare answers, the cut-off slider, the grid of true against given answers, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |
+| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), graphs, a row typed by hand, the "why" column, a reload that keeps the session, Excel and Parquet files, decimal commas, the give-away warning, working offline, several labels in one column and several yes/no columns, weighting rare answers, the cut-off slider, the grid of true against given answers, a forecast with its check on held-back history and a saved forecasting model used on a newer file, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |
 
 ## Project layout
 

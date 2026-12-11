@@ -3,6 +3,7 @@
 import type { ColumnSummary } from '../data/describe';
 import type { ColumnInfo, TaskDetection } from '../data/detect';
 import type { Schema } from '../data/encode';
+import { MAX_HORIZON, type ForecastChoice } from '../data/forecast';
 import type { Reading } from '../data/reading';
 import type { DataWarning } from '../data/warnings';
 import type { Condition, Joiner } from '../filter/conditions';
@@ -36,6 +37,10 @@ export type UiEvent =
   | { type: 'alsoToggled'; name: string; checked: boolean }
   /** Two answers: give the second answer from this chance (0..1) on. */
   | { type: 'cutoffChosen'; value: number }
+  /** Forecasting: switch it on or off, or change one of its choices. */
+  | { type: 'forecastChanged'; change: Partial<ForecastSetup> }
+  /** Forecast what follows the data on screen. */
+  | { type: 'forecastPressed' }
   | { type: 'trainPressed' }
   | { type: 'stopPressed' }
   | { type: 'modelFileChosen'; name: string; text: string }
@@ -52,6 +57,9 @@ export type UiEvent =
   | { type: 'dismissError' };
 
 export type FeatureKind = FeatureChoice['kind'];
+
+/** The forecasting choices as the person left them; `date` null means the first date column. */
+export interface ForecastSetup { on: boolean; date: string | null; series: string | null; horizon: number }
 
 /** The row filter in use, kept so the filter box reopens as the person left it. */
 export interface AppliedFilter {
@@ -96,6 +104,7 @@ export interface SavedSession {
   /** Absent in sessions kept by an older version. */
   balance?: boolean;
   also?: string[];
+  forecast?: ForecastSetup;
   results: TrainedResult[];
   models: ModelFile[];
   resultTask: Task | null;
@@ -151,6 +160,7 @@ export interface AppState {
   balance: boolean;
   /** Other yes/no columns predicted together with the target; any makes it a several-labels task. */
   also: string[];
+  forecast: ForecastSetup;
   training: Training | null;
   results: TrainedResult[];
   models: ModelFile[];
@@ -194,6 +204,7 @@ export const initialState: AppState = {
   effort: 'balanced',
   balance: false,
   also: [],
+  forecast: { on: false, date: null, series: null, horizon: 7 },
   training: null,
   results: [],
   models: [],
@@ -248,6 +259,36 @@ export function featureKind(s: AppState, c: ColumnInfo): FeatureKind {
   return c.kind === 'numeric' ? 'numeric' : 'categorical';
 }
 
+/** The file's columns that are read as dates. */
+export function dateColumns(s: AppState): string[] {
+  if (!s.csv) return [];
+  const dates = s.csv.reading.dates;
+  return s.csv.headers.filter((h) => dates[h] !== undefined);
+}
+
+/** Columns that could tell several histories in one file apart. */
+export function seriesOptions(s: AppState): string[] {
+  if (!s.csv) return [];
+  const dates = s.csv.reading.dates;
+  return s.csv.headers.filter((h) => h !== s.target && dates[h] === undefined);
+}
+
+/** Forecasting can be offered: a number is predicted and the file has dates. */
+export function canForecast(s: AppState): boolean {
+  return s.task === 'regression' && s.detecting === 0 && dateColumns(s).length > 0;
+}
+
+/** The forecast to train, or null when forecasting is off or not possible. */
+export function forecastChoice(s: AppState): ForecastChoice | null {
+  if (!s.forecast.on || !canForecast(s)) return null;
+  const dates = dateColumns(s);
+  const date = s.forecast.date !== null && dates.includes(s.forecast.date) ? s.forecast.date : dates[0]!;
+  const series = s.forecast.series !== null && seriesOptions(s).includes(s.forecast.series) ? s.forecast.series : null;
+  return { date, series, horizon: s.forecast.horizon };
+}
+
+const horizonOk = (h: number): boolean => Number.isInteger(h) && h >= 1 && h <= MAX_HORIZON;
+
 /** Yes/no columns that can be predicted together with the chosen one. */
 export function alsoOptions(s: AppState): string[] {
   if (!s.csv || s.task !== 'binary' || s.detecting > 0) return [];
@@ -282,7 +323,7 @@ export function canTrain(s: AppState): boolean {
     s.target !== null &&
     s.task !== null &&
     taskOptions(s).includes(s.task) &&
-    featureChoices(s).length > 0
+    (forecastChoice(s) !== null ? horizonOk(s.forecast.horizon) : featureChoices(s).length > 0)
   );
 }
 
@@ -391,7 +432,7 @@ function onResponse(s: AppState, r: Response): AppState {
       const csv = { headers: r.headers, rows: r.rows, columns: r.columns, warning: r.warning, preview: r.preview, reading: r.reading };
       const base = { ...s, busy: null, csv, target: null, detecting: 0, detection: null, warnings: [], task: null, wantTask: null, pending: null };
       const p = s.pending;
-      if (!p) return { ...base, checked, kinds: {}, also: [] };
+      if (!p) return { ...base, checked, kinds: {}, also: [], forecast: initialState.forecast };
       // A filtered version of the same file: put the person's choices back where they still fit.
       const kinds: Record<string, FeatureKind> = {};
       for (const c of r.columns) {
@@ -530,6 +571,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         checked: {},
         kinds: {},
         also: [],
+        forecast: initialState.forecast,
         results: [],
         models: [],
         resultTask: null,
@@ -599,6 +641,13 @@ function onUi(state: AppState, e: UiEvent): AppState {
     case 'effortChosen':
       if (s.training !== null) return s;
       return { ...s, effort: e.effort };
+    case 'forecastChanged':
+      if (s.training !== null) return s;
+      return { ...s, forecast: { ...s.forecast, ...e.change } };
+    case 'forecastPressed':
+      // Uses the data the worker holds: only for the model trained here.
+      if (!canPredict(s) || s.useLoaded || !s.csv || !s.models[0]?.schema.forecast) return s;
+      return { ...s, busy: 'predict', prediction: null, error: null, outbox: [{ type: 'forecast', modelIndex: 0 }] };
     case 'balanceToggled':
       if (s.training !== null) return s;
       return { ...s, balance: e.checked };
@@ -624,6 +673,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
       const task = trainingTask(s);
       if (!canTrain(s) || s.target === null || task === null) return s;
       const also = alsoChosen(s);
+      const forecast = forecastChoice(s);
       return {
         ...s,
         training: {
@@ -651,6 +701,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
           type: 'train', target: s.target, task, features: featureChoices(s), effort: s.effort,
           ...(s.balance && task !== 'regression' ? { balance: true } : {}),
           ...(also.length > 0 ? { labelColumns: [s.target, ...also] } : {}),
+          ...(forecast ? { forecast } : {}),
         }],
       };
     }
@@ -670,6 +721,10 @@ function onUi(state: AppState, e: UiEvent): AppState {
       return { ...s, useLoaded: false, prediction: null, one: { ...s.one, waiting: false, answer: null } };
     case 'predictFileChosen':
       if (!canPredict(s)) return s;
+      // A forecasting model takes a history, not rows to fill in.
+      if (activeSchema(s)?.forecast) {
+        return { ...s, busy: 'predict', prediction: null, error: null, outbox: [{ type: 'forecast', modelIndex: s.useLoaded ? 'loaded' : 0, file: e.file }] };
+      }
       return {
         ...s,
         busy: 'predict',
@@ -699,6 +754,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         pending: { filter: v.filter, restore: { target: v.target, task: v.task, also: v.also ?? [], checked: v.checked, kinds: v.kinds } },
         effort: v.effort,
         balance: v.balance === true,
+        forecast: v.forecast ?? initialState.forecast,
         results: v.results,
         models: v.models,
         resultTask: v.resultTask,
@@ -758,6 +814,9 @@ export function qualitySentence(s: AppState): string | null {
   const r = s.results[0];
   if (!r) return null;
   const target = s.models[0]?.schema.target ?? s.target ?? 'the column';
+  if (r.check?.kind === 'backtest') {
+    return `Forecasting “${target}” ${r.check.ahead} ahead, on the latest part of the history it had not seen, it was off by about ${plainNumber(r.check.mae)} on average.`;
+  }
   if (s.resultTask === 'regression') {
     return r.scores.mae === undefined
       ? null
@@ -804,7 +863,7 @@ export function sessionToSave(s: AppState): SavedSession | null {
   if (!s.csv || !s.source || !s.current || s.fileName === null || s.busy !== null || s.training !== null) return null;
   return {
     fileName: s.fileName, source: s.source, current: s.current, filter: s.filter, reading: s.csv.reading,
-    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort, balance: s.balance, also: s.also,
+    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort, balance: s.balance, also: s.also, forecast: s.forecast,
     results: s.results, models: s.models, resultTask: s.resultTask, droppedRows: s.droppedRows, trainedOn: s.trainedOn,
   };
 }

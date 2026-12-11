@@ -2,6 +2,7 @@ import Papa from 'papaparse';
 import type { Table } from '../data/csv';
 import { isMissing } from '../data/detect';
 import { DataError, encodeFeatures } from '../data/encode';
+import { futureTable, isoDate, stepWords } from '../data/forecast';
 import { fileColumns, fromDecimalComma, writtenCells } from '../data/reading';
 import type { Engine } from '../engine/engine';
 import type { Schema } from '../data/encode';
@@ -17,6 +18,21 @@ export interface PredictionResult {
   unparsedNumbers: number;
   /** Binary only: the class label whose chance the `probability` column gives (classLabels[1]). */
   probabilityOf: string | null;
+  /** A forecast: what to draw. */
+  forecast?: ForecastView;
+}
+
+/** The end of each history and what follows it. At most a few series are kept for drawing. */
+export interface ForecastView {
+  target: string;
+  /** How far ahead the last forecast lies, in words. */
+  ahead: string;
+  seriesCount: number;
+  /** Rows of the history that could not be used (no readable date or value), dates missing inside it, and series too short to fill everything the model looks back over. */
+  dropped: number;
+  gaps: number;
+  short: number;
+  series: { name: string | null; history: { when: string; value: number }[]; next: { when: string; value: number; low: number | null; high: number | null }[] }[];
 }
 
 /** Regression predictions: 9 significant digits, so values like 1234567.89 survive. */
@@ -229,5 +245,55 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { rea
     unseenCategories: enc.unseenCategories,
     unparsedNumbers: enc.unparsedNumbers,
     probabilityOf: s.task === 'binary' ? (s.classLabels[1] ?? null) : null,
+  };
+}
+
+/** Series drawn at most, and how much of each history is shown before its forecast. */
+const SERIES_DRAWN = 6;
+const HISTORY_DRAWN = 90;
+
+/** The moments after the end of the history in `t`, per series: a CSV of them, and what to draw. */
+export function forecastNext(engine: Engine, m: ModelFile, t: Table): PredictionResult {
+  const s = m.schema;
+  const spec = s.forecast;
+  if (!spec) throw new DataError('This model does not forecast.');
+  const { table, futures, series, dropped, gaps, short } = futureTable(t, s);
+  const enc = encodeFeatures(table, s);
+  const { raw } = run(engine, m, enc, false);
+  const bandOf = (key: string): [number, number] | null => spec.bands?.[key] ?? spec.band ?? null;
+  const anyBand = futures.some((f) => bandOf(f.series) !== null);
+  const several = spec.series !== null;
+  const fields = [...(several ? [spec.series!] : []), spec.date, s.target, ...(anyBand ? [`${s.target} (low)`, `${s.target} (high)`] : [])];
+  const data: string[][] = [];
+  const next = new Map<string, ForecastView['series'][number]['next']>();
+  futures.forEach((f, i) => {
+    const value = f.base + raw[i]!;
+    const band = bandOf(f.series);
+    const low = band ? value + band[0] : null;
+    const high = band ? value + band[1] : null;
+    data.push([...(several ? [f.series] : []), isoDate(f.day), formatValue(value), ...(anyBand ? [low === null ? '' : formatValue(low), high === null ? '' : formatValue(high)] : [])]);
+    let list = next.get(f.series);
+    if (!list) next.set(f.series, (list = []));
+    list.push({ when: isoDate(f.day), value, low, high });
+  });
+  const drawn = series
+    .filter((x) => next.has(x.key))
+    .sort((a, b) => b.y.length - a.y.length)
+    .slice(0, SERIES_DRAWN)
+    .map((x) => {
+      const from = Math.max(0, x.y.length - Math.max(HISTORY_DRAWN, 3 * spec.horizon));
+      return {
+        name: several ? x.key : null,
+        history: x.y.slice(from).map((value, i) => ({ when: isoDate(x.days[from + i]!), value })),
+        next: next.get(x.key)!,
+      };
+    });
+  return {
+    csv: Papa.unparse({ fields, data }, { delimiter: ',', newline: '\n', header: true }),
+    rows: futures.length,
+    unseenCategories: enc.unseenCategories,
+    unparsedNumbers: 0,
+    probabilityOf: null,
+    forecast: { target: s.target, ahead: stepWords(spec.step, spec.horizon), seriesCount: next.size, dropped, gaps, short, series: drawn },
   };
 }
