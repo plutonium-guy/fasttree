@@ -13,7 +13,8 @@ test('Stop ends a Balanced run early with results, and the page stays usable', a
   await byId(page, 'stop-button').click();
 
   const rows = byId(page, 'leaderboard-row');
-  await expect(rows.first()).toBeVisible({ timeout: 10_000 });
+  await expect(byId(page, 'quality')).toBeVisible({ timeout: 10_000 });
+  await expect(byId(page, 'quality')).toHaveText(/it got “churn” right [\d.]+% of the time\./);
   await expect(byId(page, 'progress')).toBeHidden({ timeout: 10_000 });
   await expect(page.getByText('Training was stopped early.')).toBeVisible();
   expect(await rows.count()).toBeGreaterThanOrEqual(1);
@@ -30,6 +31,7 @@ test('Stop ends a Balanced run early with results, and the page stays usable', a
     expect(p >= 0 && p <= 1).toBe(true);
   }
   // … and a new run can start.
+  await byId(page, 'revise-button').click();
   await expect(byId(page, 'train-button')).toBeEnabled();
   await expect(byId(page, 'csv-input')).toBeEnabled();
 });

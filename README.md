@@ -14,30 +14,43 @@ uploaded anywhere, and the page works from any static web host.
 Open the hosted page (or your own build, see below) in a current desktop browser.
 
 1. **Your data.** Choose or drag in a CSV file with column names in the first row. Excel, Numbers
-   and Google Sheets can all save one.
-2. **What to predict.** Pick the column the model should learn to fill in. The page guesses whether
-   it is a number (regression), one of two answers (binary classification) or one of several
-   categories (multiclass); you can change the guess.
-3. **Which columns to use.** Tick the columns that may help. Columns that look like IDs, dates or a
-   single repeated value start unticked. Each column is used as a number or a category; the page
-   guesses which, and you can change it (a column can only be a number if its cells read as
-   numbers). Numbers may be written like `1234.5`, `1,234.5`, `$1,200`, `-€5` or `45%` (read as
-   45); use a dot for decimals.
-4. **How long to search.** Quick (about 30 seconds), Balanced (about 2 minutes) or Thorough (about
-   10 minutes). Press **Train models**. This runs in the background; the page stays responsive
-   and you can stop at any time. **Stop** ends the search early and still keeps the best models
-   found so far.
-5. **Results.** One row per library with its validation score (RMSE for numbers, log loss for
-   classes, plus MAE and R², or accuracy and AUC), the number of settings tried, and a chart of the
-   columns that mattered most. The starred row is the better model. **Download model** saves a
-   `.fasttree.json` file; **Raw model for Python** saves the library's own model file. An
-   **Advanced** section lists the ranges searched and the settings chosen.
-6. **Predict on new data.** Drop a CSV with the same feature columns (order does not matter, extra
+   and Google Sheets can all save one. No file at hand? **Try it with example data** loads 500
+   made-up home sales.
+2. **What to predict.** The page shows the first rows of your data. Click the name of the column
+   the model should learn to fill in (or pick it from the list). The page says in a sentence what
+   it understood: a number, one of two answers, or one of several categories. Where another
+   reading is possible you can switch to it.
+3. **Train the model.** That is all that is needed: press the button. It searches for about 2
+   minutes unless you change that, runs in the background, and the page stays responsive. You can
+   **finish now with the best so far** at any time.
+
+   Two things are folded away below the button until you want them:
+   - **Use only some of the rows.** Build a filter from conditions such as `city is Lyon` and
+     `price is more than 100000`, joined by "all" or "any", or write the condition in SQL. The
+     page shows how many rows the filter keeps before you use it, and your other choices are kept.
+     The filter runs in [DuckDB](https://duckdb.org), which is fetched (about 8 MB compressed) only
+     when you open the filter, and like everything else runs inside the tab.
+   - **Choose the columns it learns from, and how long it searches.** Columns that look like IDs,
+     dates or a single repeated value start unticked. Each column is read as a number or a
+     category; the page guesses which, and you can change it (a column can only be a number if its
+     cells read as numbers). Numbers may be written like `1234.5`, `1,234.5`, `$1,200`, `-€5` or
+     `45%` (read as 45); use a dot for decimals. The search takes Quick (about 30 seconds),
+     Balanced (about 2 minutes) or Thorough (about 10 minutes).
+4. **Your model is ready.** One sentence says how good the model is on rows it had not seen: how
+   far off its guess was on average for a number, or how often it was right for a category. Below
+   it, a chart of the columns it paid most attention to. **Save the model to a file** writes a
+   `.fasttree.json` file. **Scores, both models and the settings used** unfolds one row per
+   library with its validation score (RMSE for numbers, log loss for classes, plus MAE and R², or
+   accuracy and AUC), the number of settings tried, **Raw model for Python** (the library's own
+   model file), and the ranges searched with the settings chosen. **Change something and train
+   again** brings the choices back.
+5. **Predict new rows.** Choose a CSV with the same feature columns (order does not matter, extra
    columns are ignored, the target column may be missing). You get the same file back with a
    `prediction` column added, plus `probability` for yes/no targets or one `probability_<class>`
    column per class. For a yes/no target the page says whose chance it is, as in
-   `The "probability" column is the chance of "yes".` Instead of training first, you can load a
-   `.fasttree.json` file saved earlier, on any computer.
+   `The "probability" column is the chance of "yes".` Instead of training first, you can **load
+   the model file** you saved earlier, on any computer; that link is always at the bottom of the
+   page.
 
 A category value the model never saw in training is treated as missing, and the page says how
 many there were. A missing feature column is an error that names the column.
@@ -82,6 +95,10 @@ What has been measured:
   thousand rows is comfortable. Above 500,000 rows or 200 MB the page warns that training may be slow
   or run out of memory, but does not refuse. If memory does run out, the page says so in plain words
   and restarts its worker so it stays usable.
+- **Filtered rows are re-read.** The filter compares number columns after dropping currency signs,
+  grouping commas and `%`, and text without regard to capitals. Cells are passed through unchanged,
+  so a filtered file trains exactly like the same rows saved by hand. If DuckDB reads a file's
+  columns differently from the rest of the page, the filter says so and is not offered for it.
 - **Number formats.** A decimal comma (`3,5`) is not read as a number: use a dot for decimals.
   Thousands separators must be commas in groups of three (`1,234,567`).
 - **No GPU**, no distributed training, no ranking objectives, no time-series handling, and no text
@@ -108,7 +125,7 @@ What has been measured:
 - **Searched ranges.** XGBoost (`tree_method=hist`): `eta`, `max_depth`, `min_child_weight`,
   `subsample`, `colsample_bytree`, `lambda`, `alpha`, `gamma`. LightGBM: `learning_rate`,
   `num_leaves`, `min_data_in_leaf`, `feature_fraction`, `bagging_fraction`, `lambda_l1`,
-  `lambda_l2`. The page's Advanced section lists the exact ranges.
+  `lambda_l2`. The results (under "Scores, both models and the settings used") list the exact ranges.
 - **Final model.** After the budget, each library's best settings are refit on all rows with the
   best round count found in validation ("Finishing"). The leaderboard shows validation scores.
   Tuning optimises RMSE for numbers and log loss for classes.
@@ -189,11 +206,11 @@ Pages would.
 
 | Command | What it checks |
 |---|---|
-| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction, worker protocol, page state. |
+| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction, worker protocol, filter conditions, page state. |
 | `cd web && npm run test:highmem` | Opt-in (about 14 s and 2.5 GB of memory, skipped by `npm test`): the engine wrapper with the heap filled past 2 GB. |
 | `engine/test/parity.sh` | Builds the engine natively and to WebAssembly and compares 12 training cases (see above). Ends with `parity ok: 12 cases`. |
 | `cd web && npm run python-check` | Exports raw models from the WebAssembly build and checks them in the Python `xgboost` and `lightgbm` packages. Creates `web/scripts/.venv` with uv. Ends with `python check ok: 6 models`. |
-| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |
+| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |
 
 ## Project layout
 
@@ -210,6 +227,7 @@ web/
   src/tuner/          seeded RNG, search spaces, TPE sampler, pruner, metrics, trials, scheduler
   src/model/          .fasttree.json files and prediction
   src/worker/         Web Worker and its message protocol (only the worker loads WebAssembly)
+  src/filter/         the row filter: conditions to SQL, and the DuckDB session (loaded on demand)
   src/ui/             the page (Preact)
   tests/              unit tests
   e2e/                Playwright tests
@@ -226,6 +244,9 @@ fasttree's own code is licensed under the Apache License 2.0; see [`LICENSE`](LI
 
 The page ships compiled code from XGBoost (Apache License 2.0) and LightGBM (MIT License), the
 third-party code they bundle (dmlc-core, Eigen, fmt, fast_double_parser, nanoarrow), the Emscripten
-runtime, and the JavaScript libraries Preact and PapaParse (MIT). Their licence texts are in
+runtime, and the JavaScript libraries Preact and PapaParse (MIT). The row filter adds DuckDB and
+DuckDB-Wasm (MIT) with the third-party code in DuckDB's source tree, Apache Arrow JS and
+FlatBuffers (Apache License 2.0) and tslib (0BSD). The typeface is Atkinson Hyperlegible Next (SIL
+Open Font License 1.1). Their licence texts are in
 [`NOTICE`](NOTICE); the same file is published with the site as `THIRD_PARTY_NOTICES.txt` and linked
 from the page footer.

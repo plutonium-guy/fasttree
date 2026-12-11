@@ -31,7 +31,8 @@ export interface TrainedResult {
 }
 
 export type Response =
-  | { type: 'csvLoaded'; headers: string[]; rows: number; columns: ColumnInfo[]; warning: string | null }
+  /** `preview` holds the first few rows, one array of cells per row, in header order. */
+  | { type: 'csvLoaded'; headers: string[]; rows: number; columns: ColumnInfo[]; warning: string | null; preview: string[][] }
   | { type: 'taskDetected'; detection: TaskDetection }
   | { type: 'progress'; progress: TuneProgress }
   | { type: 'trained'; results: TrainedResult[]; droppedRows: number; models: ModelFile[]; stoppedEarly?: boolean }

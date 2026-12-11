@@ -39,7 +39,7 @@ test.afterAll(async () => {
 });
 
 test('trains XGBoost and LightGBM on Quick while the page stays responsive', async () => {
-  await expect(page.getByRole('heading', { name: 'fasttree' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Predict any column of your spreadsheet.' })).toBeVisible();
   await uploadCsv(page, housingTrain(), 600);
   await chooseTarget(page, 'price', 'regression', 'quick');
   await expect(columnCheckbox(page, 'id')).not.toBeChecked();
@@ -60,11 +60,11 @@ test('trains XGBoost and LightGBM on Quick while the page stays responsive', asy
   const first = await label.innerText();
   await expect(label).not.toHaveText(first, { timeout: 15_000 });
 
-  const advanced = page.locator('details.advanced');
-  await advanced.locator('summary').click();
-  await expect(advanced).toHaveAttribute('open', { timeout: 1_000 });
-  await advanced.locator('summary').click();
-  await expect(advanced).not.toHaveAttribute('open', { timeout: 1_000 });
+  const explain = page.locator('details.explain');
+  await explain.locator('summary').click();
+  await expect(explain).toHaveAttribute('open', { timeout: 1_000 });
+  await explain.locator('summary').click();
+  await expect(explain).not.toHaveAttribute('open', { timeout: 1_000 });
 
   const longestGapMs = await page.evaluate(
     () =>
@@ -88,13 +88,19 @@ test('trains XGBoost and LightGBM on Quick while the page stays responsive', asy
   const rows = await waitForResults(page);
   expect(rows.every((r) => r.includes('RMSE'))).toBe(true);
   expect(rows[0]).toContain('★');
+  await expect(byId(page, 'quality')).toHaveText(/its guess for “price” was off by about [\d.,]+ on average\./);
+  // The choices are put away once there is a model, and the preview showed the person their data.
+  await expect(byId(page, 'train-button')).toBeHidden();
 });
 
 test('downloads the model file and the raw model', async () => {
   const best = byId(page, 'leaderboard-row').first();
   const engine = (await best.innerText()).includes('XGBoost') ? 'xgboost' : 'lightgbm';
 
+  // The button beside the verdict saves the same file as the best row's own button.
+  const quick = await download(page, byId(page, 'download-best'));
   const model = await download(page, best.getByTestId('download-model'));
+  expect(quick).toEqual(model);
   expect(model.name).toBe(`price-${engine}.fasttree.json`);
   const parsed = JSON.parse(model.text) as Record<string, unknown>;
   expect(parsed.format).toBe('fasttree-model');

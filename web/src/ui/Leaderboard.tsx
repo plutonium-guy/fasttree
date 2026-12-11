@@ -1,19 +1,29 @@
 import { modelFileName, rawModelDownload } from '../model/modelFile';
 import { SPACES } from '../tuner/spaces';
 import { downloadText } from './download';
-import { formatNumber, knownEngineLabel, leaderboard, topImportance, type AppState } from './state';
+import { formatNumber, knownEngineLabel, leaderboard, qualitySentence, topImportance, type AppState } from './state';
 
-export function Leaderboard({ state }: { state: AppState }) {
+/** The finished model: how good it is in plain words, what it looked at, and the details for those who want them. */
+export function Results({ state, onRevise }: { state: AppState; onRevise: () => void }) {
   const rows = leaderboard(state);
   const best = state.results[0];
-  const importance = best ? topImportance(best) : [];
+  const bestRow = rows[0];
+  const bestModel = state.models[0];
+  if (!best || !bestRow) return null;
+  const importance = topImportance(best, 6);
+  const quality = qualitySentence(state);
+  const attempts = state.results.reduce((n, r) => n + r.trials, 0);
 
   return (
-    <section class="step" aria-labelledby="step-results">
-      <h2 id="step-results">Results</h2>
+    <section class="card" aria-labelledby="step-results">
+      <h2 id="step-results">Your model is ready</h2>
+      {quality && (
+        <p class="quality" data-testid="quality">
+          {quality}
+        </p>
+      )}
       <p class="hint">
-        Each library's best model, checked on rows it did not learn from. The score measures the size of its mistakes:
-        lower is better. The starred model is the one used for predictions below.
+        The best of {attempts.toLocaleString('en-US')} attempts, made with {bestRow.engine}.
       </p>
       {state.droppedRows > 0 && (
         <p class="warning">
@@ -21,67 +31,10 @@ export function Leaderboard({ state }: { state: AppState }) {
           because the column to predict was empty or unreadable there.
         </p>
       )}
-      <ol class="leaderboard">
-        {rows.map((row) => {
-          const model = state.models[row.index];
-          const result = state.results[row.index];
-          const raw = model ? rawModelDownload(model) : null;
-          return (
-            <li class={`leaderboard-row${row.best ? ' is-best' : ''}`} data-testid="leaderboard-row" key={row.engine}>
-              <div class="row-head">
-                <span class="engine-name">{row.engine}</span>
-                {row.best && (
-                  <span class="best-badge">
-                    <span aria-hidden="true">★</span> best
-                  </span>
-                )}
-              </div>
-              <dl class="scores">
-                <div>
-                  <dt>{row.metric}</dt>
-                  <dd>{row.value}</dd>
-                </div>
-                {row.extras.map((x) => (
-                  <div key={x.label}>
-                    <dt>{x.label}</dt>
-                    <dd>{x.value}</dd>
-                  </div>
-                ))}
-              </dl>
-              {result && <p class="hint">Tried {result.trials.toLocaleString('en-US')} settings.</p>}
-              {model && raw && (
-                <div class="downloads">
-                  <button
-                    type="button"
-                    data-testid="download-model"
-                    onClick={() => downloadText(modelFileName(model), JSON.stringify(model), 'application/json')}
-                  >
-                    Download model
-                  </button>
-                  <button
-                    type="button"
-                    class="secondary"
-                    data-testid="download-raw"
-                    onClick={() => downloadText(raw.filename, raw.text)}
-                  >
-                    Raw model for Python
-                  </button>
-                  <details class="raw-note">
-                    <summary>What Python needs to know</summary>
-                    <pre>{raw.note}</pre>
-                  </details>
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-      <p class="hint">“Download model” saves a file you can load in the Predict step later, on any computer.</p>
 
       {importance.length > 0 && (
         <>
-          <h3>Columns that mattered most</h3>
-          <p class="hint">How much each column helped the best model, compared with the most useful one.</p>
+          <h3>What it paid most attention to</h3>
           <ul class="importance">
             {importance.map((f) => (
               <li key={f.name}>
@@ -95,27 +48,104 @@ export function Leaderboard({ state }: { state: AppState }) {
               </li>
             ))}
           </ul>
+          <p class="hint">Each column compared with the most useful one.</p>
         </>
       )}
+
+      <div class="actions">
+        {bestModel && (
+          <button
+            type="button"
+            data-testid="download-best"
+            onClick={() => downloadText(modelFileName(bestModel), JSON.stringify(bestModel), 'application/json')}
+          >
+            Save the model to a file
+          </button>
+        )}
+        <button type="button" data-testid="revise-button" onClick={onRevise}>
+          Change something and train again
+        </button>
+      </div>
+      <p class="hint">A saved model can be loaded here later, on any computer, to predict without training again.</p>
+
+      <details class="fold" data-testid="details">
+        <summary data-testid="details-toggle">Scores, both models and the settings used</summary>
+        <div class="fold-body">
+          <p class="hint">
+            Each library's best model, checked on rows it did not learn from. {bestRow.metric} measures the size of its
+            mistakes: lower is better. The starred one is used for predictions.
+          </p>
+          <ol class="leaderboard">
+            {rows.map((row) => {
+              const model = state.models[row.index];
+              const result = state.results[row.index];
+              const raw = model ? rawModelDownload(model) : null;
+              return (
+                <li class={`leaderboard-row${row.best ? ' is-best' : ''}`} data-testid="leaderboard-row" key={row.engine}>
+                  <div class="row-head">
+                    <span class="engine-name">{row.engine}</span>
+                    {row.best && (
+                      <span class="best-badge">
+                        <span aria-hidden="true">★</span> best
+                      </span>
+                    )}
+                  </div>
+                  <dl class="scores">
+                    <div>
+                      <dt>{row.metric}</dt>
+                      <dd>{row.value}</dd>
+                    </div>
+                    {row.extras.map((x) => (
+                      <div key={x.label}>
+                        <dt>{x.label}</dt>
+                        <dd>{x.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {result && <p class="hint">Tried {result.trials.toLocaleString('en-US')} settings.</p>}
+                  {model && raw && (
+                    <div class="downloads">
+                      <button
+                        type="button"
+                        data-testid="download-model"
+                        onClick={() => downloadText(modelFileName(model), JSON.stringify(model), 'application/json')}
+                      >
+                        Save this model
+                      </button>
+                      <button type="button" data-testid="download-raw" onClick={() => downloadText(raw.filename, raw.text)}>
+                        Raw model for Python
+                      </button>
+                      <details class="raw-note">
+                        <summary>What Python needs to know</summary>
+                        <pre>{raw.note}</pre>
+                      </details>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+          <Settings state={state} />
+        </div>
+      </details>
     </section>
   );
 }
 
-/** The search ranges, and once trained the chosen settings. Closed by default. */
-export function Advanced({ state }: { state: AppState }) {
+/** The search ranges and the chosen settings, for people who know gradient boosting. */
+function Settings({ state }: { state: AppState }) {
   return (
-    <details class="advanced">
-      <summary>Advanced</summary>
+    <div class="settings">
+      <h3>Settings searched and chosen</h3>
       <p class="hint">
-        For people who know gradient boosting: the hyperparameter ranges searched for each library, and the values
-        chosen. Ranges marked “log” are searched on a log scale. The number of boosting rounds is chosen by early
-        stopping on held-back rows.
+        Ranges marked “log” are searched on a log scale. The number of boosting rounds is chosen by early stopping on
+        held-back rows.
       </p>
       {(['xgboost', 'lightgbm'] as const).map((engine) => {
         const r = state.results.find((x) => x.engine === engine);
         return (
-          <div key={engine} class="advanced-engine">
-            <h3>{knownEngineLabel(state, engine)}</h3>
+          <div key={engine} class="settings-engine">
+            <h4>{knownEngineLabel(state, engine)}</h4>
             <table>
               <thead>
                 <tr>
@@ -153,6 +183,6 @@ export function Advanced({ state }: { state: AppState }) {
           </div>
         );
       })}
-    </details>
+    </div>
   );
 }

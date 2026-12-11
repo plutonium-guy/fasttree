@@ -1,5 +1,6 @@
 import { render } from 'preact';
 import { App } from './ui/App';
+import '@fontsource-variable/atkinson-hyperlegible-next/wght.css';
 import './ui/styles.css';
 
 const root = document.getElementById('app');

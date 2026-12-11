@@ -9,6 +9,9 @@ import { tune, type TuneProgress } from '../tuner/tune';
 import type { Task } from '../types';
 import type { Request, Response } from './protocol';
 
+/** Rows sent to the page so the person can see their data. */
+const PREVIEW_ROWS = 6;
+
 export interface HandlerDeps {
   loadEngine(): Promise<Engine>;
   now(): number;
@@ -71,7 +74,9 @@ export class Handlers {
         case 'loadCsv': {
           const t = await parseCsv(req.file);
           this.table = t;
-          post({ type: 'csvLoaded', headers: t.headers, rows: t.rows, columns: detectColumns(t), warning: sizeWarning(t.rows, req.file.size) });
+          const preview: string[][] = [];
+          for (let r = 0; r < Math.min(PREVIEW_ROWS, t.rows); r++) preview.push(t.columns.map((c) => c[r] ?? ''));
+          post({ type: 'csvLoaded', headers: t.headers, rows: t.rows, columns: detectColumns(t), warning: sizeWarning(t.rows, req.file.size), preview });
           return;
         }
         case 'detectTask': {

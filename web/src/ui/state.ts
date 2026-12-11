@@ -1,6 +1,7 @@
 // The page's state and the pure reducer that drives it. Requests for the worker are not sent
 // from here: each transition lists them in `outbox`, and App sends them.
 import type { ColumnInfo, TaskDetection } from '../data/detect';
+import type { Condition, Joiner } from '../filter/conditions';
 import type { ModelFile } from '../model/modelFile';
 import type { PredictionResult } from '../model/predict';
 import { BUDGETS, type Effort } from '../tuner/tune';
@@ -12,6 +13,8 @@ export const BUDGET_MS: Record<Effort, number> = BUDGETS;
 
 export type UiEvent =
   | { type: 'csvChosen'; file: File }
+  /** `file` holds the rows the filter kept; a null `filter` means all rows of the chosen file again. */
+  | { type: 'filterApplied'; file: File; filter: AppliedFilter | null }
   | { type: 'targetChosen'; target: string }
   | { type: 'taskChosen'; task: Task }
   | { type: 'featureToggled'; name: string; checked: boolean }
@@ -27,6 +30,26 @@ export type UiEvent =
   | { type: 'dismissError' };
 
 export type FeatureKind = FeatureChoice['kind'];
+
+/** The row filter in use, kept so the filter box reopens as the person left it. */
+export interface AppliedFilter {
+  conditions: Condition[];
+  joiner: Joiner;
+  /** A condition the person wrote in SQL; when set it is used instead of `conditions`. */
+  custom: string | null;
+  /** The filter in plain words. */
+  summary: string;
+  /** Rows in the file before filtering. */
+  total: number;
+}
+
+/** Choices to put back once a filtered file has been read. */
+interface Restore {
+  target: string | null;
+  task: Task | null;
+  checked: Record<string, boolean>;
+  kinds: Record<string, FeatureKind>;
+}
 
 /** A one-shot worker job the page waits for. Training is tracked separately in `training`. */
 export type Busy = 'csv' | 'model' | 'predict' | null;
@@ -48,7 +71,14 @@ export interface LoadedModel { fileName: string; engine: string; target: string;
 export interface AppState {
   busy: Busy;
   fileName: string | null;
-  csv: { headers: string[]; rows: number; columns: ColumnInfo[]; warning: string | null } | null;
+  csv: { headers: string[]; rows: number; columns: ColumnInfo[]; warning: string | null; preview: string[][] } | null;
+  /** The file as the person chose it, before any filter. */
+  source: File | null;
+  filter: AppliedFilter | null;
+  /** Set while a filtered file is being read. */
+  pending: { filter: AppliedFilter | null; restore: Restore } | null;
+  /** The kind of prediction to keep after the next detection, if it is still possible. */
+  wantTask: Task | null;
   target: string | null;
   /** Detection requests sent and not yet answered. */
   detecting: number;
@@ -81,6 +111,10 @@ export const initialState: AppState = {
   busy: null,
   fileName: null,
   csv: null,
+  source: null,
+  filter: null,
+  pending: null,
+  wantTask: null,
   target: null,
   detecting: 0,
   detection: null,
@@ -259,22 +293,36 @@ function onResponse(s: AppState, r: Response): AppState {
     case 'csvLoaded': {
       const checked: Record<string, boolean> = {};
       for (const c of r.columns) checked[c.name] = c.kind !== 'skip';
+      const csv = { headers: r.headers, rows: r.rows, columns: r.columns, warning: r.warning, preview: r.preview };
+      const base = { ...s, busy: null, csv, target: null, detecting: 0, detection: null, task: null, wantTask: null, pending: null };
+      const p = s.pending;
+      if (!p) return { ...base, checked, kinds: {} };
+      // A filtered version of the same file: put the person's choices back where they still fit.
+      const kinds: Record<string, FeatureKind> = {};
+      for (const c of r.columns) {
+        const was = p.restore.checked[c.name];
+        if (was !== undefined) checked[c.name] = was;
+        const kind = p.restore.kinds[c.name];
+        if (kind !== undefined) kinds[c.name] = kind;
+      }
+      const target = p.restore.target !== null && r.headers.includes(p.restore.target) ? p.restore.target : null;
       return {
-        ...s,
-        busy: null,
-        csv: { headers: r.headers, rows: r.rows, columns: r.columns, warning: r.warning },
-        target: null,
-        detecting: 0,
-        detection: null,
-        task: null,
+        ...base,
+        filter: p.filter,
         checked,
-        kinds: {},
+        kinds,
+        target,
+        detecting: target === null ? 0 : 1,
+        wantTask: target === null ? null : p.restore.task,
+        outbox: target === null ? [] : [{ type: 'detectTask', target }],
       };
     }
     case 'taskDetected': {
       const detecting = Math.max(0, s.detecting - 1);
       const d = r.detection;
-      return { ...s, detecting, detection: d, task: d.ok ? d.task : null };
+      let task: Task | null = d.ok ? d.task : null;
+      if (d.ok && s.wantTask !== null && (d.task === s.wantTask || d.alternatives.includes(s.wantTask))) task = s.wantTask;
+      return { ...s, detecting, detection: d, task, wantTask: detecting === 0 ? null : s.wantTask };
     }
     case 'progress': {
       if (!s.training) return s;
@@ -338,6 +386,7 @@ function onResponse(s: AppState, r: Response): AppState {
         detecting: s.busy === null && s.training === null ? Math.max(0, s.detecting - 1) : s.detecting,
         training: null,
         pendingModelName: null,
+        pending: null,
         error: r.message,
       };
     }
@@ -353,12 +402,33 @@ function onUi(s: AppState, e: UiEvent): AppState {
         busy: 'csv',
         fileName: e.file.name,
         csv: null,
+        source: e.file,
+        filter: null,
+        pending: null,
+        wantTask: null,
         target: null,
         detecting: 0,
         detection: null,
         task: null,
         checked: {},
         kinds: {},
+        results: [],
+        models: [],
+        resultTask: null,
+        droppedRows: 0,
+        notice: null,
+        useLoaded: s.loadedModel !== null,
+        prediction: null,
+        error: null,
+        outbox: [{ type: 'loadCsv', file: e.file }],
+      };
+    case 'filterApplied':
+      if (!s.csv || s.source === null || s.busy !== null || s.training !== null) return s;
+      // The data on screen stays until the filtered rows have been read.
+      return {
+        ...s,
+        busy: 'csv',
+        pending: { filter: e.filter, restore: { target: s.target, task: s.task, checked: s.checked, kinds: s.kinds } },
         results: [],
         models: [],
         resultTask: null,
@@ -462,4 +532,41 @@ export function reduce(state: AppState, event: Response | UiEvent): AppState {
     default:
       return onUi(s, event);
   }
+}
+
+/** A number for a sentence: three significant digits, with thousands separators. */
+export function plainNumber(v: number): string {
+  if (!Number.isFinite(v)) return '–';
+  return v.toLocaleString('en-US', { maximumSignificantDigits: 3 });
+}
+
+/** How long is left, in words a person would use. */
+export function timeLeft(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 10) return 'a few seconds left';
+  if (s < 60) return `about ${Math.round(s / 10) * 10} seconds left`;
+  const m = Math.round(s / 60);
+  return m === 1 ? 'about 1 minute left' : `about ${m} minutes left`;
+}
+
+/** The best model's quality in one plain sentence, or null when there is no result. */
+export function qualitySentence(s: AppState): string | null {
+  const r = s.results[0];
+  if (!r) return null;
+  const target = s.models[0]?.schema.target ?? s.target ?? 'the column';
+  if (s.resultTask === 'regression') {
+    return r.scores.mae === undefined
+      ? null
+      : `On rows it had not seen, its guess for “${target}” was off by about ${plainNumber(r.scores.mae)} on average.`;
+  }
+  if (r.scores.accuracy === undefined) return null;
+  const pct = (r.scores.accuracy * 100).toLocaleString('en-US', { maximumFractionDigits: 1 });
+  return `On rows it had not seen, it got “${target}” right ${pct}% of the time.`;
+}
+
+/** The rows of the data on screen, in words. */
+export function rowsLabel(s: AppState): string {
+  if (!s.csv) return '';
+  const rows = `${s.csv.rows.toLocaleString('en-US')} ${s.csv.rows === 1 ? 'row' : 'rows'}`;
+  return s.filter ? `${rows} of ${s.filter.total.toLocaleString('en-US')}` : rows;
 }

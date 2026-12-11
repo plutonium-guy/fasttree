@@ -59,12 +59,26 @@ export async function uploadCsv(page: Page, file: CsvFile, rows: number): Promis
 /** Picks the target and effort, and waits until training can start. */
 export async function chooseTarget(page: Page, target: string, task: string, effort: string): Promise<void> {
   await byId(page, 'target-select').selectOption(target);
-  await expect(byId(page, 'task-select')).toHaveValue(task);
+  await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', task);
+  await openOptions(page);
   await byId(page, `effort-${effort}`).check();
   await expect(byId(page, 'train-button')).toBeEnabled();
 }
 
-/** The checkbox for one feature column in step 3. */
+/** Unfolds the choice of columns and search time, if it is folded. */
+export async function openOptions(page: Page): Promise<void> {
+  if (!(await byId(page, 'effort-quick').isVisible())) await byId(page, 'options-toggle').click();
+  await expect(byId(page, 'effort-quick')).toBeVisible();
+}
+
+/** Unfolds the scores and per-library downloads under the results, if they are folded. */
+export async function openDetails(page: Page): Promise<void> {
+  const first = byId(page, 'leaderboard-row').first();
+  if (!(await first.isVisible())) await byId(page, 'details-toggle').click();
+  await expect(first).toBeVisible();
+}
+
+/** The checkbox for one column the model can learn from. */
 export function columnCheckbox(page: Page, name: string): Locator {
   return page
     .locator('.column-choice')
@@ -77,6 +91,9 @@ export async function waitForResults(page: Page): Promise<string[]> {
   const rows = byId(page, 'leaderboard-row');
   await expect(rows).toHaveCount(2, { timeout: TRAINING_TIMEOUT });
   await expect(byId(page, 'progress')).toBeHidden();
+  // The plain-words verdict is what the person sees first; the scores are one click away.
+  await expect(byId(page, 'quality')).toBeVisible();
+  await openDetails(page);
   const texts = await rows.allTextContents();
   expect(texts.some((t) => t.includes('XGBoost 3.4.2'))).toBe(true);
   expect(texts.some((t) => t.includes('LightGBM 4.7.0'))).toBe(true);

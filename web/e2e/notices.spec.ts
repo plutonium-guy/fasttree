@@ -13,7 +13,7 @@ test('the footer links the third-party notices, identical to NOTICE', async ({ p
   expect(res.ok()).toBe(true);
   const served = await res.text();
   expect(served).toBe(NOTICE);
-  for (const name of ['XGBoost 3.4.2', 'LightGBM 4.7.0', 'Eigen', 'fmt', 'fast_double_parser', 'nanoarrow', 'Emscripten', 'Preact', 'PapaParse']) {
+  for (const name of ['XGBoost 3.4.2', 'LightGBM 4.7.0', 'Eigen', 'fmt', 'fast_double_parser', 'nanoarrow', 'Emscripten', 'Preact', 'PapaParse', 'DuckDB', 'Apache Arrow', 'Atkinson Hyperlegible Next']) {
     expect(served).toContain(name);
   }
 });

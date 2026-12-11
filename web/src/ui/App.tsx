@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { Response } from '../worker/protocol';
 import { WorkerClient } from '../worker/client';
-import { ColumnsStep } from './ColumnsStep';
-import { Advanced, Leaderboard } from './Leaderboard';
-import { PredictStep } from './PredictStep';
-import { initialState, reduce, stepOf, type AppState, type UiEvent } from './state';
+import { Results } from './Leaderboard';
+import { PredictStep, SavedModel } from './PredictStep';
+import { Setup } from './Setup';
+import { initialState, reduce, type AppState, type UiEvent } from './state';
 import { TrainingPanel } from './TrainingPanel';
-import { UploadStep } from './UploadStep';
+import { DataBar, Start } from './UploadStep';
 
 export type Dispatch = (e: UiEvent) => void;
 
@@ -52,13 +52,25 @@ export function App() {
     };
   }, []);
 
-  const step = stepOf(state);
+  // After a model is trained the choices are put away; this brings them back to train again.
+  const [revising, setRevising] = useState(false);
+  const training = state.training !== null;
+  const hasResults = state.results.length > 0;
+  useEffect(() => {
+    if (training) setRevising(false);
+  }, [training]);
+  useEffect(() => {
+    // The choices reappear below the results: bring them into view.
+    if (revising) document.getElementById('step-columns')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [revising]);
+
+  const hasModel = hasResults || (state.useLoaded && state.loadedModel !== null);
+  const showSetup = state.csv !== null && !training && (!hasResults || revising);
 
   return (
     <main class="page">
       <header class="page-header">
-        <h1>fasttree</h1>
-        <p class="lead">Teach a computer to predict one column of your spreadsheet from the others. No coding needed.</p>
+        <p class="brand">fasttree</p>
       </header>
 
       {state.error !== null && (
@@ -70,21 +82,22 @@ export function App() {
         </div>
       )}
 
-      <UploadStep state={state} dispatch={dispatch} />
-      {step !== 'upload' && <ColumnsStep state={state} dispatch={dispatch} />}
-      {state.training !== null && <TrainingPanel state={state} dispatch={dispatch} />}
-      {state.notice !== null && state.training === null && (
+      {state.csv === null ? <Start state={state} dispatch={dispatch} /> : <DataBar state={state} dispatch={dispatch} />}
+      {training && <TrainingPanel state={state} dispatch={dispatch} />}
+      {state.notice !== null && !training && (
         <p class="banner banner-info" role="status">
           {state.notice}
         </p>
       )}
-      {state.results.length > 0 && <Leaderboard state={state} />}
-      {state.csv !== null && <Advanced state={state} />}
-      <PredictStep state={state} dispatch={dispatch} />
+      {hasResults && !training && <Results state={state} onRevise={() => setRevising(true)} />}
+      {showSetup && <Setup state={state} dispatch={dispatch} />}
+      {hasModel && !training && <PredictStep state={state} dispatch={dispatch} />}
+      <SavedModel state={state} dispatch={dispatch} />
 
       <footer class="page-footer">
         <p>
-          Models are trained by the real XGBoost and LightGBM libraries, compiled to run inside this browser tab.
+          Models are trained by the real XGBoost and LightGBM libraries, compiled to run inside this browser tab. Rows
+          are filtered with DuckDB, also inside this tab.
         </p>
         <p>
           <a href="./THIRD_PARTY_NOTICES.txt">Licences of the software included in this page</a>

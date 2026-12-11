@@ -11,11 +11,16 @@ import {
   initialState,
   leaderboard,
   metricName,
+  plainNumber,
+  qualitySentence,
+  rowsLabel,
+  timeLeft,
   progressView,
   reduce,
   stepOf,
   taskOptions,
   topImportance,
+  type AppliedFilter,
   type AppState,
   type UiEvent,
 } from '../../src/ui/state';
@@ -38,7 +43,7 @@ const loaded = (): AppState =>
   run(
     initialState,
     { type: 'csvChosen', file: csvFile },
-    { type: 'csvLoaded', headers: COLUMNS.map((c) => c.name), rows: 600, columns: COLUMNS, warning: null },
+    { type: 'csvLoaded', headers: COLUMNS.map((c) => c.name), rows: 600, columns: COLUMNS, warning: null, preview: [] },
   );
 
 const regression: TaskDetection = { ok: true, task: 'regression', alternatives: [], classLabels: [] };
@@ -101,7 +106,7 @@ describe('steps unlock in order', () => {
 
   it('keeps the size warning from csvLoaded', () => {
     const s = run(initialState, { type: 'csvChosen', file: csvFile }, {
-      type: 'csvLoaded', headers: ['a', 'b'], rows: 600_001, columns: [col('a', 'numeric'), col('b', 'numeric')], warning: 'big',
+      type: 'csvLoaded', headers: ['a', 'b'], rows: 600_001, columns: [col('a', 'numeric'), col('b', 'numeric')], warning: 'big', preview: [],
     });
     expect(s.csv?.warning).toBe('big');
   });
@@ -147,7 +152,7 @@ describe('feature columns', () => {
     const kindsReady = (): AppState => run(
       initialState,
       { type: 'csvChosen', file: csvFile },
-      { type: 'csvLoaded', headers: KIND_COLUMNS.map((c) => c.name), rows: 600, columns: KIND_COLUMNS, warning: null },
+      { type: 'csvLoaded', headers: KIND_COLUMNS.map((c) => c.name), rows: 600, columns: KIND_COLUMNS, warning: null, preview: [] },
       { type: 'targetChosen', target: 'price' },
       { type: 'taskDetected', detection: regression },
     );
@@ -590,5 +595,139 @@ describe('engine versions', () => {
       type: 'modelLoaded', engine: 'lightgbm', version: '4.7.0', target: 'price', features: ['size'],
     });
     expect(s.versions).toEqual({ lightgbm: '4.7.0' });
+  });
+});
+
+describe('row filter', () => {
+  const filtered = new File(['id,size,city,price\n'], 'houses.csv');
+  const filter: AppliedFilter = {
+    conditions: [{ column: 'city', op: 'eq', value: 'Oslo' }],
+    joiner: 'all',
+    custom: null,
+    summary: 'city is Oslo',
+    total: 600,
+  };
+  const loadedAgain = (rows: number, columns = COLUMNS): Response => ({
+    type: 'csvLoaded', headers: columns.map((c) => c.name), rows, columns, warning: null, preview: [],
+  });
+
+  it('remembers the chosen file as the source and starts without a filter', () => {
+    const s = loaded();
+    expect(s.source).toBe(csvFile);
+    expect(s.filter).toBeNull();
+    expect(rowsLabel(s)).toBe('600 rows');
+  });
+
+  it('reads the kept rows while the data on screen stays, then shows the filter', () => {
+    const before = run(ready(), { type: 'featureToggled', name: 'id', checked: true }, { type: 'kindChosen', name: 'size', kind: 'categorical' });
+    const reading = run(before, { type: 'filterApplied', file: filtered, filter });
+    expect(reading.outbox).toEqual([{ type: 'loadCsv', file: filtered }]);
+    expect(reading.busy).toBe('csv');
+    expect(reading.csv).toBe(before.csv);
+    expect(reading.filter).toBeNull();
+    expect(reading.source).toBe(csvFile);
+
+    const after = run(reading, loadedAgain(150));
+    expect(after.filter).toEqual(filter);
+    expect(after.source).toBe(csvFile);
+    expect(rowsLabel(after)).toBe('150 rows of 600');
+    // The person's choices come back, and the column to predict is looked at again.
+    expect(after.target).toBe('price');
+    expect(after.checked.id).toBe(true);
+    expect(after.kinds.size).toBe('categorical');
+    expect(after.detecting).toBe(1);
+    expect(after.outbox).toEqual([{ type: 'detectTask', target: 'price' }]);
+    expect(canTrain(after)).toBe(false);
+    expect(canTrain(run(after, { type: 'taskDetected', detection: regression }))).toBe(true);
+  });
+
+  it('keeps the kind of prediction the person chose when it is still possible', () => {
+    const chosen = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric }, { type: 'taskChosen', task: 'regression' });
+    const reloaded = run(chosen, { type: 'filterApplied', file: filtered, filter }, loadedAgain(150));
+    expect(run(reloaded, { type: 'taskDetected', detection: binaryNumeric }).task).toBe('regression');
+    // Not possible any more: fall back to what was detected.
+    expect(run(reloaded, { type: 'taskDetected', detection: { ok: true, task: 'binary', alternatives: [], classLabels: ['0', '1'] } }).task).toBe('binary');
+  });
+
+  it('drops a target the filtered file no longer has', () => {
+    const fewer = COLUMNS.slice(0, 3);
+    const s = run(ready(), { type: 'filterApplied', file: filtered, filter }, loadedAgain(150, fewer));
+    expect(s.target).toBeNull();
+    expect(s.detecting).toBe(0);
+    expect(s.outbox).toEqual([]);
+  });
+
+  it('removing the filter reads the source again and clears it', () => {
+    const on = run(ready(), { type: 'filterApplied', file: filtered, filter }, loadedAgain(150), { type: 'taskDetected', detection: regression });
+    const off = run(on, { type: 'filterApplied', file: csvFile, filter: null });
+    expect(off.outbox).toEqual([{ type: 'loadCsv', file: csvFile }]);
+    const s = run(off, loadedAgain(600));
+    expect(s.filter).toBeNull();
+    expect(rowsLabel(s)).toBe('600 rows');
+    expect(s.target).toBe('price');
+  });
+
+  it('keeps the previous data and filter when the kept rows cannot be read', () => {
+    const before = ready();
+    const s = run(before, { type: 'filterApplied', file: filtered, filter }, { type: 'error', message: 'Bad file.', fatal: false });
+    expect(s.csv).toBe(before.csv);
+    expect(s.filter).toBeNull();
+    expect(s.pending).toBeNull();
+    expect(s.busy).toBeNull();
+    expect(s.error).toBe('Bad file.');
+    // A later plain load must not be mistaken for a filtered one.
+    expect(run(s, { type: 'csvChosen', file: csvFile }, loadedAgain(600)).target).toBeNull();
+  });
+
+  it('forgets earlier results, and is ignored while busy, training or without data', () => {
+    const done = run(ready(), { type: 'trainPressed' }, trained);
+    expect(done.results.length).toBeGreaterThan(0);
+    const s = run(done, { type: 'filterApplied', file: filtered, filter });
+    expect(s.results).toEqual([]);
+    expect(s.models).toEqual([]);
+
+    const training = run(ready(), { type: 'trainPressed' });
+    expect(run(training, { type: 'filterApplied', file: filtered, filter }).outbox).toEqual([]);
+    expect(run(initialState, { type: 'filterApplied', file: filtered, filter })).toEqual(initialState);
+    const busy = run(ready(), { type: 'filterApplied', file: filtered, filter });
+    expect(run(busy, { type: 'filterApplied', file: filtered, filter }).outbox).toEqual([]);
+  });
+
+  it('a newly chosen file drops the filter', () => {
+    const on = run(ready(), { type: 'filterApplied', file: filtered, filter }, loadedAgain(150));
+    const other = new File(['a,b\n'], 'other.csv');
+    const s = run(on, { type: 'csvChosen', file: other });
+    expect(s.filter).toBeNull();
+    expect(s.source).toBe(other);
+  });
+});
+
+describe('plain words', () => {
+  it('says how long is left the way a person would', () => {
+    expect(timeLeft(120_000)).toBe('about 2 minutes left');
+    expect(timeLeft(61_000)).toBe('about 1 minute left');
+    expect(timeLeft(44_000)).toBe('about 40 seconds left');
+    expect(timeLeft(9_000)).toBe('a few seconds left');
+    expect(timeLeft(-5)).toBe('a few seconds left');
+  });
+
+  it('rounds numbers for a sentence', () => {
+    expect(plainNumber(23_712.4)).toBe('23,700');
+    expect(plainNumber(0.30412)).toBe('0.304');
+    expect(plainNumber(Number.NaN)).toBe('–');
+  });
+
+  it('describes a number model by its average miss', () => {
+    const s = run(ready(), { type: 'trainPressed' }, trained);
+    expect(qualitySentence(s)).toBe('On rows it had not seen, its guess for “price” was off by about 0.3 on average.');
+    expect(qualitySentence(ready())).toBeNull();
+  });
+
+  it('describes a category model by how often it was right', () => {
+    const s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric }, { type: 'trainPressed' }, {
+      ...trained,
+      results: [{ ...result('xgboost', 0.2), scores: { tuning: 0.2, accuracy: 0.9349, auc: 0.97 } }],
+    } as Response);
+    expect(qualitySentence(s)).toBe('On rows it had not seen, it got “price” right 93.5% of the time.');
   });
 });
