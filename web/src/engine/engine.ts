@@ -26,15 +26,19 @@ const ENGINE_ID: Record<EngineName, number> = { xgboost: 0, lightgbm: 1 };
 
 function makeEngine(M: FasttreeModule): EngineHandle {
   const lastError = (): string => {
-    const p = M._ft_last_error();
+    const p = M._ft_last_error() >>> 0;
     return (p ? M.UTF8ToString(p) : '') || 'unknown engine error';
   };
   const check = (rc: number): void => {
     if (rc !== 0) throw new EngineError(lastError());
   };
-  /** Allocate `n` bytes; the caller frees via the returned list in `finally`. */
+  /**
+   * Allocate `n` bytes; the caller frees via the returned list in `finally`.
+   * The heap may grow to 4 GB but raw exports return signed 32-bit values, so every pointer
+   * from the module is normalised with `>>> 0` and heap indexes use `>>>` shifts.
+   */
   const alloc = (ptrs: number[], n: number): number => {
-    const p = M._malloc(Math.max(n, 1));
+    const p = M._malloc(Math.max(n, 1)) >>> 0;
     if (!p) throw new EngineError('WASM out of memory');
     ptrs.push(p);
     return p;
@@ -42,7 +46,7 @@ function makeEngine(M: FasttreeModule): EngineHandle {
   const freeAll = (ptrs: number[]): void => {
     for (const p of ptrs) M._free(p);
   };
-  const readPtr = (outPtr: number): number => M.HEAP32[outPtr >> 2] ?? 0;
+  const readPtr = (outPtr: number): number => (M.HEAP32[outPtr >>> 2] ?? 0) >>> 0;
   const id = (engine: EngineName): number => {
     const v = ENGINE_ID[engine];
     if (v === undefined) throw new EngineError(`unknown engine: ${String(engine)}`);
@@ -86,7 +90,7 @@ function makeEngine(M: FasttreeModule): EngineHandle {
       try {
         const out = alloc(ptrs, 8);
         check(M._ft_booster_eval(this.live(), out));
-        return M.HEAPF64[out >> 3] ?? NaN;
+        return M.HEAPF64[out >>> 3] ?? NaN;
       } finally {
         freeAll(ptrs);
       }
@@ -96,7 +100,7 @@ function makeEngine(M: FasttreeModule): EngineHandle {
       try {
         const out = alloc(ptrs, 4);
         check(M._ft_booster_num_outputs(this.live(), out));
-        return M.HEAP32[out >> 2] ?? 0;
+        return M.HEAP32[out >>> 2] ?? 0;
       } finally {
         freeAll(ptrs);
       }
@@ -108,7 +112,7 @@ function makeEngine(M: FasttreeModule): EngineHandle {
       try {
         const out = alloc(ptrs, n * 8);
         check(M._ft_booster_predict(this.live(), ds.live(), numIteration, out, n));
-        return M.HEAPF64.slice(out >> 3, (out >> 3) + n);
+        return M.HEAPF64.slice(out >>> 3, (out >>> 3) + n);
       } finally {
         freeAll(ptrs);
       }
@@ -118,7 +122,7 @@ function makeEngine(M: FasttreeModule): EngineHandle {
       try {
         const out = alloc(ptrs, cols * 8);
         check(M._ft_booster_importance_gain(this.live(), out, cols));
-        return M.HEAPF64.slice(out >> 3, (out >> 3) + cols);
+        return M.HEAPF64.slice(out >>> 3, (out >>> 3) + cols);
       } finally {
         freeAll(ptrs);
       }
@@ -128,8 +132,8 @@ function makeEngine(M: FasttreeModule): EngineHandle {
       try {
         const out = alloc(ptrs, 8); // [char* at +0, int len at +4]
         check(M._ft_booster_save(this.live(), out, out + 4));
-        const buf = M.HEAP32[out >> 2] ?? 0;
-        const len = M.HEAP32[(out + 4) >> 2] ?? 0;
+        const buf = readPtr(out);
+        const len = M.HEAP32[(out + 4) >>> 2] ?? 0;
         return new TextDecoder().decode(M.HEAPU8.slice(buf, buf + len));
       } finally {
         freeAll(ptrs);
@@ -146,7 +150,7 @@ function makeEngine(M: FasttreeModule): EngineHandle {
     heapBytes: () => M.HEAPU8.byteLength,
 
     version(engine) {
-      const p = M._ft_engine_version(id(engine));
+      const p = M._ft_engine_version(id(engine)) >>> 0;
       if (!p) throw new EngineError(lastError());
       return M.UTF8ToString(p);
     },
@@ -158,16 +162,16 @@ function makeEngine(M: FasttreeModule): EngineHandle {
       const ptrs: number[] = [];
       try {
         const xp = alloc(ptrs, x.byteLength);
-        M.HEAPF32.set(x, xp >> 2);
+        M.HEAPF32.set(x, xp >>> 2);
         let yp = 0;
         if (y) {
           yp = alloc(ptrs, y.byteLength);
-          M.HEAPF32.set(y, yp >> 2);
+          M.HEAPF32.set(y, yp >>> 2);
         }
         let cp = 0;
         if (catIdx.length > 0) {
           cp = alloc(ptrs, catIdx.length * 4);
-          M.HEAP32.set(catIdx, cp >> 2);
+          M.HEAP32.set(catIdx, cp >>> 2);
         }
         const out = alloc(ptrs, 4);
         check(M._ft_dataset_create(id(engine), xp, rows, cols, yp, cp, catIdx.length, ref, out));
@@ -181,7 +185,8 @@ function makeEngine(M: FasttreeModule): EngineHandle {
       const text = Object.entries(params).map(([k, v]) => `${k}=${v}`).join('\n');
       const ptrs: number[] = [];
       try {
-        const pp = M.stringToNewUTF8(text);
+        const pp = M.stringToNewUTF8(text) >>> 0;
+        if (!pp) throw new EngineError('WASM out of memory');
         ptrs.push(pp);
         const out = alloc(ptrs, 4);
         check(M._ft_booster_create(id(engine), asDataset(train).live(), pp, out));
@@ -207,27 +212,42 @@ function makeEngine(M: FasttreeModule): EngineHandle {
   };
 }
 
-let shared: Promise<EngineHandle> | undefined;
+/** What the person sees when the module cannot be started; the original error is its `cause`. */
+export const LOAD_FAILED_MESSAGE =
+  'Could not start the training engine. Check your connection and reload the page; if it keeps failing, update your browser.';
 
-async function instantiate(opts: LoadOptions): Promise<EngineHandle> {
+/** Instantiates the WASM module. `create` is replaceable for tests. */
+export async function instantiate(opts: LoadOptions, create: CreateModule = createModule): Promise<EngineHandle> {
   const wasmUrl = new URL('./gen/fasttree.wasm', import.meta.url).href;
   try {
-    const M = await createModule({
+    const M = await create({
       locateFile: (path) => (path.endsWith('.wasm') ? wasmUrl : path),
       ...(opts.quiet ? { print: () => {}, printErr: () => {} } : {}),
     });
     return makeEngine(M);
   } catch (e) {
-    throw new EngineError(
-      `Could not load the WASM engine (${e instanceof Error ? e.message : String(e)}). ` +
-        'If web/src/engine/gen/ is missing, run `engine/build.sh wasm`.',
-    );
+    throw new EngineError(LOAD_FAILED_MESSAGE, { cause: e });
   }
 }
 
-/** Load the WASM module. Without options the instance is shared between calls. */
-export function loadEngine(opts: LoadOptions = {}): Promise<EngineHandle> {
-  if (opts.quiet) return instantiate(opts);
-  shared ??= instantiate(opts);
-  return shared;
+/**
+ * A loader that shares one instance between calls without options. A failed load is not
+ * cached: the next call tries again. With `quiet` every call gets its own instance.
+ */
+export function sharedLoader(inst: (opts: LoadOptions) => Promise<EngineHandle>): (opts?: LoadOptions) => Promise<EngineHandle> {
+  let shared: Promise<EngineHandle> | undefined;
+  return (opts: LoadOptions = {}) => {
+    if (opts.quiet) return inst(opts);
+    if (!shared) {
+      const p = inst(opts);
+      shared = p;
+      p.catch(() => {
+        if (shared === p) shared = undefined;
+      });
+    }
+    return shared;
+  };
 }
+
+/** Load the WASM module. Without options the instance is shared between calls. */
+export const loadEngine = sharedLoader((opts) => instantiate(opts));
