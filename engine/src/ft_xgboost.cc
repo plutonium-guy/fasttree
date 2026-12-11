@@ -113,8 +113,8 @@ class XgbBooster : public Booster {
     const char** names = nullptr;
     const bst_ulong* shape = nullptr;
     const float* scores = nullptr;
-    Check(XGBoosterFeatureScore(handle_, R"({"importance_type":"gain"})", &n, &names, &dim, &shape, &scores));
-    if (dim != 1) throw Error("gain importance is only available for tree models");
+    Check(XGBoosterFeatureScore(handle_, R"({"importance_type":"total_gain"})", &n, &names, &dim, &shape, &scores));
+    if (dim != 1) throw Error("total gain importance is only available for tree models");
     // Features never used in a split are absent. Names are XGBoost's defaults "f<column>".
     for (int i = 0; i < cols; ++i) out[i] = 0;
     for (bst_ulong i = 0; i < n; ++i) {

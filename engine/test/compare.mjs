@@ -40,10 +40,21 @@ function load(path, side) {
 const native = load(nativePath, 'native');
 const wasm = load(wasmPath, 'wasm');
 
-// Same set of cases on both sides.
-const sameKeys = (a, b) => [...a.keys()].sort().join() === [...b.keys()].sort().join();
-if (!sameKeys(native.cases, wasm.cases)) {
-  fail(`case sets differ:\n  native: ${[...native.cases.keys()]}\n  wasm:   ${[...wasm.cases.keys()]}`);
+// Exactly the expected cases on each side: 6 cases x 2 engines, plus one error line per engine.
+const EXPECTED_CASES = Object.keys(EXPECTED_OUTPUTS)
+  .flatMap((task) => [task, `${task}_cat`])
+  .flatMap((c) => ENGINES.map((e) => `${c}/${e}`))
+  .sort();
+const EXPECTED_ERRORS = ENGINES.map((e) => `error/${e}`).sort();
+for (const [side, { cases, errors }] of [['native', native], ['wasm', wasm]]) {
+  const got = [...cases.keys()].sort();
+  if (got.join() !== EXPECTED_CASES.join()) {
+    fail(`${side}: case set is [${got}], expected [${EXPECTED_CASES}]`);
+  }
+  const gotErrors = [...errors.keys()].sort();
+  if (gotErrors.join() !== EXPECTED_ERRORS.join()) {
+    fail(`${side}: error lines are [${gotErrors}], expected [${EXPECTED_ERRORS}]`);
+  }
 }
 
 // The error case must be present (one line per engine) on both sides.
@@ -55,11 +66,13 @@ for (const [side, { errors }] of [['native', native], ['wasm', wasm]]) {
   }
 }
 
+const isFiniteNumber = (v) => typeof v === 'number' && Number.isFinite(v);
+
 function checkSide(side, key, rec) {
   const task = rec.case.replace(/_cat$/, '');
   if (!(task in EXPECTED_OUTPUTS)) return fail(`${side} ${key}: unknown task`);
   if (!ENGINES.includes(rec.engine)) fail(`${side} ${key}: unknown engine`);
-  if (!(typeof rec.metric === 'number' && Number.isFinite(rec.metric))) {
+  if (!isFiniteNumber(rec.metric)) {
     fail(`${side} ${key}: metric not finite (${rec.metric})`);
   }
   if (!(typeof rec.reload_max_abs_diff === 'number' && rec.reload_max_abs_diff <= RELOAD_TOL)) {
@@ -68,7 +81,15 @@ function checkSide(side, key, rec) {
   if (rec.num_outputs !== EXPECTED_OUTPUTS[task]) {
     fail(`${side} ${key}: num_outputs ${rec.num_outputs}, expected ${EXPECTED_OUTPUTS[task]}`);
   }
-  if (!Array.isArray(rec.preds) || rec.preds.length === 0) fail(`${side} ${key}: no preds`);
+  // NaN/Infinity serialise as null, which would otherwise compare equal on both sides.
+  for (const field of ['preds', 'importance']) {
+    const arr = rec[field];
+    if (!Array.isArray(arr) || arr.length === 0) fail(`${side} ${key}: no ${field}`);
+    else {
+      const i = arr.findIndex((v) => !isFiniteNumber(v));
+      if (i >= 0) fail(`${side} ${key}: ${field}[${i}] is not a finite number (${arr[i]})`);
+    }
+  }
 }
 
 let xgbMaxDiff = 0;

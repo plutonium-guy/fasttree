@@ -39,6 +39,7 @@ int ft_booster_num_outputs(const FtBooster*, int* out);  /* 1, or number of clas
    Regression: value. Binary: P(class 1). Multiclass: one probability per class. */
 int ft_booster_predict(FtBooster*, const FtDataset* data, int num_iteration,
                        double* out, int out_len);
+/* Total gain per feature (sum over all splits on it); out has cols entries, 0 = unused. */
 int ft_booster_importance_gain(FtBooster*, double* out, int cols);
 /* Native model text: XGBoost JSON / LightGBM text. Pointer valid until next call on this booster. */
 int ft_booster_save(FtBooster*, const char** out, int* out_len);

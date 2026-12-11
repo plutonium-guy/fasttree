@@ -272,6 +272,9 @@ void ErrorCase(const Data& d, int engine) {
   FtDataset* ds = nullptr;
   EXPECT_ERR(ft_dataset_create(engine, d.x_num.data(), kTrainRows, kCols, y.data(), bad_cat, 1, nullptr, &ds));
   EXPECT(ds == nullptr);
+  // rows * cols beyond 32-bit range is rejected before any data is read.
+  EXPECT_ERR(ft_dataset_create(engine, d.x_num.data(), 1 << 30, 4, nullptr, nullptr, 0, nullptr, &ds));
+  EXPECT(ds == nullptr);
   ft_dataset_free(train);
   std::printf("{\"case\":\"error\",\"engine\":\"%s\",\"msg\":%s}\n", EngineName(engine),
               JsonString(msg).c_str());

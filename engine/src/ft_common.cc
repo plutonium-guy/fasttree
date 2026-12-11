@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <utility>
@@ -130,6 +131,8 @@ int ft_dataset_create(int engine, const float* data, int rows, int cols, const f
     Require(out != nullptr, "out is NULL");
     Require(data != nullptr, "data is NULL");
     Require(rows > 0 && cols > 0, "rows and cols must be positive");
+    // Sizes are computed in 32 bits on wasm32; keep rows*cols addressable.
+    Require(static_cast<long long>(rows) * cols <= INT32_MAX, "rows * cols exceeds 2^31-1 values");
     Require(n_cat >= 0, "n_cat must not be negative");
     Require(n_cat == 0 || cat_idx != nullptr, "cat_idx is NULL but n_cat > 0");
 
