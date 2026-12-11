@@ -9,6 +9,8 @@ export interface ColumnInfo {
   reason: string;
   distinct: number;
   missing: number;
+  /** At least 95% of the non-missing cells read as numbers, so the column may be used as one. */
+  canBeNumber: boolean;
 }
 
 const MISSING = new Set(['', 'na', 'n/a', 'nan', 'null', 'none']);
@@ -17,13 +19,26 @@ export function isMissing(cell: string): boolean {
   return MISSING.has(cell.trim().toLowerCase());
 }
 
-const NUM_RE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+/**
+ * sign, currency sign, sign (at most one of the two signs), then either well-formed thousands groups
+ * (`12,345.6`) or a plain number with an optional exponent, then an optional `%`.
+ */
+const NUM_RE = /^([+-]?)([$€£₹¥]?)([+-]?)(?:(\d{1,3}(?:,\d{3})+(?:\.\d*)?)|((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))(%?)$/;
 
+/**
+ * Reads a cell as a number, or NaN. Accepts a leading currency sign ($ € £ ₹ ¥, before or after
+ * the sign), a trailing `%` (the value is kept as written: `45%` is 45), and comma thousands
+ * groups. A decimal comma (`3,5`) is not supported.
+ */
 export function parseNumber(cell: string): number {
   if (isMissing(cell)) return NaN;
-  const s = cell.trim();
-  if (!NUM_RE.test(s)) return NaN;
-  const v = Number(s);
+  const m = NUM_RE.exec(cell.trim());
+  if (!m) return NaN;
+  const [, sign1 = '', currency = '', sign2 = '', grouped, plain, percent = ''] = m;
+  if (sign1 && sign2) return NaN;
+  if (currency && percent) return NaN;
+  const body = grouped !== undefined ? grouped.replace(/,/g, '') : (plain ?? '');
+  const v = Number((sign1 || sign2) + body);
   return Number.isFinite(v) ? v : NaN;
 }
 
@@ -48,6 +63,9 @@ function profileNumeric(present: string[]): NumericProfile {
   return { numeric, whole, texts };
 }
 
+/** Share of non-missing cells that must read as numbers for a column to count as numeric. */
+const NUMERIC_SHARE = 0.95;
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}([T ].*)?$/;
 
 export function detectColumns(t: Table): ColumnInfo[] {
@@ -57,8 +75,10 @@ export function detectColumns(t: Table): ColumnInfo[] {
     for (const cell of cells) if (!isMissing(cell)) present.push(cell.trim());
     const missing = cells.length - present.length;
     const distinctText = new Set(present).size;
+    const profile = profileNumeric(present);
+    const canBeNumber = present.length > 0 && profile.numeric >= NUMERIC_SHARE * present.length;
     const mk = (kind: ColumnKind, reason: string, distinct = distinctText): ColumnInfo => ({
-      name, kind, reason, distinct, missing,
+      name, kind, reason, distinct, missing, canBeNumber,
     });
 
     if (distinctText <= 1) return mk('skip', 'constant: it has a single value, so it cannot help predict anything');
@@ -67,8 +87,8 @@ export function detectColumns(t: Table): ColumnInfo[] {
     for (const s of present) if (DATE_RE.test(s)) dates++;
     if (dates >= 0.9 * present.length) return mk('skip', 'date: dates are not used as features');
 
-    const { numeric, whole, texts } = profileNumeric(present);
-    if (numeric >= 0.95 * present.length) {
+    const { whole, texts } = profile;
+    if (canBeNumber) {
       if (whole && texts.size <= 10) return mk('categorical', 'whole numbers with few distinct values are treated as categories');
       return mk('numeric', 'numbers');
     }
@@ -94,7 +114,7 @@ export function classLabelsOf(targetCells: string[]): { labels: string[]; numeri
   const present: string[] = [];
   for (const cell of targetCells) if (!isMissing(cell)) present.push(cell.trim());
   const { numeric, texts } = profileNumeric(present);
-  if (present.length > 0 && numeric >= 0.95 * present.length) {
+  if (present.length > 0 && numeric >= NUMERIC_SHARE * present.length) {
     const labels = [...texts.entries()]
       .sort((x, y) => x[0] - y[0] || (x[1] < y[1] ? -1 : 1))
       .map(([, t]) => t);
@@ -113,7 +133,7 @@ export function detectTask(targetCells: string[]): TaskDetection {
   }
 
   const { numeric, whole, texts } = profileNumeric(present);
-  if (numeric >= 0.95 * present.length) {
+  if (numeric >= NUMERIC_SHARE * present.length) {
     if (texts.size < 2) {
       return { ok: false, error: 'The target column has only one distinct numeric value, so there is nothing to predict.' };
     }

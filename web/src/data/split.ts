@@ -44,6 +44,13 @@ export function makeSplits(y: Float32Array, task: Task, rng: Rng): Fold[] {
   const n = y.length;
   const holdout = n >= HOLDOUT_MIN_ROWS;
   const need = holdout ? 2 : FOLDS;
+  // Below the hold-out size every fold needs a validation row and some rows to train on.
+  if (n < FOLDS) {
+    throw new DataError(
+      `The data has only ${rowsText(n)} with a value in the column to predict, but at least ${FOLDS} are needed ` +
+        'to train and validate a model. Add more rows.',
+    );
+  }
   const g = groups(y, task);
   if (task !== 'regression') {
     g.forEach((rows, c) => {
@@ -59,7 +66,8 @@ export function makeSplits(y: Float32Array, task: Task, rng: Rng): Fold[] {
     } else {
       for (const rows of shuffledGroups) {
         const k = Math.min(rows.length - 1, Math.max(1, Math.round(0.2 * rows.length)));
-        validSets[0]!.push(...rows.slice(0, k));
+        const valid = validSets[0]!;
+        for (let i = 0; i < k; i++) valid.push(rows[i]!);
       }
     }
   } else {

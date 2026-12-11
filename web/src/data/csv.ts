@@ -1,4 +1,5 @@
 import Papa from 'papaparse';
+import { parseNumber } from './detect';
 
 export interface Table {
   headers: string[];
@@ -35,16 +36,29 @@ function cleanHeaders(raw: string[]): string[] {
 export async function parseCsv(input: string | File): Promise<Table> {
   let text = typeof input === 'string' ? input : await input.text();
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  // UTF-16 (Excel's "Unicode text") read as UTF-8 has a NUL after every ASCII character.
+  if (text.includes('\u0000')) {
+    throw new CsvError('This file is not saved as plain text. In your spreadsheet, choose “Save as CSV UTF-8” and try again.');
+  }
   const result = Papa.parse<string[]>(text, {
     header: false,
-    skipEmptyLines: true,
+    skipEmptyLines: 'greedy',
     delimiter: '',
     worker: false,
   });
+  // An unclosed quote swallows the rest of the file into one cell: report it rather than load it.
+  for (const err of result.errors) {
+    if (err.code === 'MissingQuotes' || err.code === 'InvalidQuotes') {
+      throw new CsvError(`Row ${(err.row ?? 0) + 1} has a quotation mark that is never closed.`);
+    }
+  }
   const data = result.data;
   if (data.length === 0) throw new CsvError('The file is empty.');
   const first = data[0]!;
   if (first.length < 2) throw new CsvError('The file needs at least two columns (found 1).');
+  if (first.every((h) => h.trim() === '' || !Number.isNaN(parseNumber(h)))) {
+    throw new CsvError('This file seems to have no header row. Add a first row with column names and try again.');
+  }
   for (let r = 1; r < data.length; r++) {
     const row = data[r]!;
     if (row.length !== first.length) {

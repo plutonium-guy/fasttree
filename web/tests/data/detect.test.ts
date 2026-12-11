@@ -18,6 +18,21 @@ describe('isMissing / parseNumber', () => {
     expect(parseNumber('1e5')).toBe(100000);
     for (const s of ['-', 'inf', 'Infinity', 'abc', '', 'NA']) expect(parseNumber(s)).toBeNaN();
   });
+  it('parses currency signs, percentages and thousands groups', () => {
+    const cases: [string, number][] = [
+      ['$1,200', 1200], ['$5', 5], ['€3.50', 3.5], ['£10', 10], ['₹100,000', 100000],
+      ['¥7', 7], ['-$5', -5], ['$-5', -5], ['+$5', 5], ['$+5', 5], [' $5 ', 5],
+      ['45%', 45], ['-2.5%', -2.5], ['.5%', 0.5], ['1,234', 1234], ['12,345,678.9', 12345678.9],
+      ['-1,234.5', -1234.5], ['999', 999], ['1,000,000', 1e6], ['$1,234.', 1234],
+    ];
+    for (const [s, v] of cases) expect(parseNumber(s), s).toBe(v);
+  });
+  it('rejects malformed currency, percentages and groups', () => {
+    for (const s of ['1,23', '1,2345', '1234,567', ',123', '1,,234', '3,5', '$', '%', '$%', '$5%', '-$-5', '--5', '-+5',
+      '5$', '$ 5', '1,234e5', '$$5', '45%%', '%45', 'USD5', '1.234,5']) {
+      expect(parseNumber(s), s).toBeNaN();
+    }
+  });
 });
 
 describe('detectColumns', () => {
@@ -57,6 +72,21 @@ describe('detectColumns', () => {
   });
   it('numeric with a few junk cells stays numeric (>=95%)', () => {
     expect(kind(gen((i) => (i < 20 ? 'oops' : (i * 0.5).toString()))).kind).toBe('numeric');
+  });
+  it('money, percentages and grouped numbers are numeric', () => {
+    expect(kind(gen((i) => `$${(i * 13 + 1000).toLocaleString('en-US')}.50`)).kind).toBe('numeric');
+    expect(kind(gen((i) => `${(i * 0.37).toFixed(2)}%`)).kind).toBe('numeric');
+    expect(kind(gen((i) => (i * 1001).toLocaleString('en-US'))).kind).toBe('numeric');
+  });
+  it('says whether a column can be read as numbers (the same 95% rule)', () => {
+    expect(kind(gen((i) => (i * 0.5).toString())).canBeNumber).toBe(true);
+    expect(kind(gen((i) => String(i % 10))).canBeNumber).toBe(true);
+    expect(kind(gen((i) => (i < 20 ? 'oops' : (i * 0.5).toString()))).canBeNumber).toBe(true);
+    expect(kind(gen((i) => (i < 60 ? 'oops' : (i * 0.5).toString()))).canBeNumber).toBe(false);
+    expect(kind(gen((i) => 'abcd'[i % 4]!)).canBeNumber).toBe(false);
+    expect(kind(gen((i) => 'id' + i)).canBeNumber).toBe(false);
+    expect(kind(gen(() => '7')).canBeNumber).toBe(true);
+    expect(kind(gen(() => 'NA')).canBeNumber).toBe(false);
   });
 });
 

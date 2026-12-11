@@ -53,4 +53,36 @@ describe('parseCsv', () => {
   it('rejects empty input', async () => {
     await expect(parseCsv('')).rejects.toThrow(CsvError);
   });
+  it('ignores a trailing whitespace-only line', async () => {
+    expect((await parseCsv(make(',') + '   \n')).rows).toBe(3);
+    expect((await parseCsv(make(',') + ' \t \r\n\n')).rows).toBe(3);
+  });
+  it('reports a quotation mark that is never closed, naming the row', async () => {
+    const text = 'a,b\n1,x\n2,"y\n3,z\n4,w\n';
+    await expect(parseCsv(text)).rejects.toThrow(CsvError);
+    await expect(parseCsv(text)).rejects.toThrow('Row 3 has a quotation mark that is never closed.');
+  });
+  it('reports a malformed quoted cell', async () => {
+    await expect(parseCsv('a,b\n1,x\n2,"y"z\n3,w\n')).rejects.toThrow('Row 3 has a quotation mark that is never closed.');
+  });
+  it('rejects a file that has no header row', async () => {
+    const msg = 'This file seems to have no header row. Add a first row with column names and try again.';
+    await expect(parseCsv('5.1,3.5,1\n4.9,3.0,0\n')).rejects.toThrow(CsvError);
+    await expect(parseCsv('5.1,3.5,1\n4.9,3.0,0\n')).rejects.toThrow(msg);
+    await expect(parseCsv('1,,2\n3,4,5\n')).rejects.toThrow(msg);
+    await expect(parseCsv('-1,$5,45%\n3,4,5\n')).rejects.toThrow(msg);
+  });
+  it('accepts a header with at least one name among numbers', async () => {
+    const t = await parseCsv('2019,2020,city\n1,2,x\n');
+    expect(t.headers).toEqual(['2019', '2020', 'city']);
+    expect((await parseCsv(',x\n1,2\n')).headers).toEqual(['column_1', 'x']);
+  });
+  it('rejects a UTF-16 file (NUL characters)', async () => {
+    const utf16 = Array.from('a,b\n1,2\n', (c) => c + '\u0000').join('');
+    const msg = 'This file is not saved as plain text. In your spreadsheet, choose “Save as CSV UTF-8” and try again.';
+    await expect(parseCsv(utf16)).rejects.toThrow(CsvError);
+    await expect(parseCsv(utf16)).rejects.toThrow(msg);
+    const bytes = new Uint8Array([0xff, 0xfe, ...Array.from('a,b\n1,2\n', (c) => [c.charCodeAt(0), 0]).flat()]);
+    await expect(parseCsv(new File([bytes], 'u16.csv'))).rejects.toThrow(msg);
+  });
 });

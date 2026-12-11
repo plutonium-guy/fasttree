@@ -67,6 +67,33 @@ describe('makeSplits', () => {
     expect(e.message).toContain('Class 2');
     expect(e.message).toContain('1 row');
   });
+  it('regression with fewer than 5 rows is refused in plain words', () => {
+    for (const n of [0, 1, 4]) {
+      let err: unknown;
+      try { makeSplits(reg(n), 'regression', new Rng(1)); } catch (e) { err = e; }
+      expect(err, String(n)).toBeInstanceOf(DataError);
+      expect((err as DataError).message).toMatch(/at least 5/);
+      expect((err as DataError).message).toContain(`only ${n} row`);
+      expect((err as DataError).classIndex).toBeUndefined();
+    }
+    const folds = makeSplits(reg(5), 'regression', new Rng(1));
+    for (const f of folds) {
+      expect(f.train.length).toBeGreaterThan(0);
+      expect(f.valid.length).toBeGreaterThan(0);
+    }
+  });
+  it('classification with no rows is refused in plain words', () => {
+    expect(() => makeSplits(new Float32Array(0), 'binary', new Rng(1))).toThrow(/at least 5/);
+  });
+  it('one million binary labels split without overflowing the stack', () => {
+    // 900,000 rows in class 0: its 180,000 validation rows are more than a spread call takes.
+    const n = 1_000_000;
+    const y = Float32Array.from({ length: n }, (_, i) => (i % 10 === 0 ? 1 : 0));
+    const folds = makeSplits(y, 'binary', new Rng(1));
+    expect(folds).toHaveLength(1);
+    expect(folds[0]!.valid.length).toBe(200_000);
+    expect(folds[0]!.train.length).toBe(800_000);
+  }, 30_000);
   it('class with 4 rows at 500 rows throws for 5-fold', () => {
     const y = new Float32Array(500);
     for (let i = 0; i < 4; i++) y[i] = 1;

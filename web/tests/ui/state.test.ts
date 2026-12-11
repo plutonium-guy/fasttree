@@ -22,7 +22,9 @@ import type { ColumnInfo, TaskDetection } from '../../src/data/detect';
 import type { ModelFile } from '../../src/model/modelFile';
 import type { Response, TrainedResult } from '../../src/worker/protocol';
 
-const col = (name: string, kind: ColumnInfo['kind']): ColumnInfo => ({ name, kind, reason: '', distinct: 3, missing: 0 });
+const col = (name: string, kind: ColumnInfo['kind'], canBeNumber = kind === 'numeric'): ColumnInfo => ({
+  name, kind, reason: '', distinct: 3, missing: 0, canBeNumber,
+});
 const COLUMNS: ColumnInfo[] = [col('id', 'skip'), col('size', 'numeric'), col('city', 'categorical'), col('price', 'numeric')];
 const csvFile = new File(['id,size,city,price\n'], 'houses.csv');
 
