@@ -1,3 +1,7 @@
 import { render } from 'preact';
+import { App } from './ui/App';
+import './ui/styles.css';
 
-render(<h1>fasttree</h1>, document.getElementById('app')!);
+const root = document.getElementById('app');
+if (!root) throw new Error('fasttree: #app element missing from index.html');
+render(<App />, root);

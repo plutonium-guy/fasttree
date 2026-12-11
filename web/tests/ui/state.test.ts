@@ -1,0 +1,449 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BUDGET_MS,
+  canPredict,
+  canStop,
+  canTrain,
+  featureChoices,
+  formatNumber,
+  initialState,
+  leaderboard,
+  metricName,
+  progressView,
+  reduce,
+  stepOf,
+  taskOptions,
+  topImportance,
+  type AppState,
+  type UiEvent,
+} from '../../src/ui/state';
+import { BUDGETS } from '../../src/tuner/tune';
+import type { ColumnInfo, TaskDetection } from '../../src/data/detect';
+import type { ModelFile } from '../../src/model/modelFile';
+import type { Response, TrainedResult } from '../../src/worker/protocol';
+
+const col = (name: string, kind: ColumnInfo['kind']): ColumnInfo => ({ name, kind, reason: '', distinct: 3, missing: 0 });
+const COLUMNS: ColumnInfo[] = [col('id', 'skip'), col('size', 'numeric'), col('city', 'categorical'), col('price', 'numeric')];
+const csvFile = new File(['id,size,city,price\n'], 'houses.csv');
+
+function run(state: AppState, ...events: (Response | UiEvent)[]): AppState {
+  return events.reduce(reduce, state);
+}
+
+const loaded = (): AppState =>
+  run(
+    initialState,
+    { type: 'csvChosen', file: csvFile },
+    { type: 'csvLoaded', headers: COLUMNS.map((c) => c.name), rows: 600, columns: COLUMNS, warning: null },
+  );
+
+const regression: TaskDetection = { ok: true, task: 'regression', alternatives: [], classLabels: [] };
+const binaryNumeric: TaskDetection = { ok: true, task: 'binary', alternatives: ['regression'], classLabels: ['0', '1'] };
+
+const ready = (): AppState => run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: regression });
+
+const result = (engine: 'xgboost' | 'lightgbm', tuning: number): TrainedResult => ({
+  engine,
+  version: engine === 'xgboost' ? '3.4.2' : '4.7.0',
+  scores: { tuning, mae: 0.3, r2: 0.91 },
+  trials: 12,
+  importance: [
+    { name: 'size', gain: 10 },
+    { name: 'city', gain: 40 },
+  ],
+  params: { eta: 0.1 },
+  rounds: 120,
+});
+const model = (engine: 'xgboost' | 'lightgbm'): ModelFile => ({
+  format: 'fasttree-model',
+  formatVersion: 1,
+  engine,
+  engineVersion: engine === 'xgboost' ? '3.4.2' : '4.7.0',
+  schema: { target: 'price', task: 'regression', classLabels: [], features: [] },
+  params: {},
+  rounds: 1,
+  scores: { tuning: 0 },
+  createdAt: '',
+  nativeModel: '',
+});
+const trained: Response = {
+  type: 'trained',
+  results: [result('lightgbm', 0.412), result('xgboost', 0.431)],
+  droppedRows: 3,
+  models: [model('lightgbm'), model('xgboost')],
+};
+
+describe('steps unlock in order', () => {
+  it('starts at the upload step with nothing to train', () => {
+    expect(stepOf(initialState)).toBe('upload');
+    expect(canTrain(initialState)).toBe(false);
+  });
+
+  it('choosing a CSV asks the worker to load it and marks the page busy', () => {
+    const s = reduce(initialState, { type: 'csvChosen', file: csvFile });
+    expect(s.outbox).toEqual([{ type: 'loadCsv', file: csvFile }]);
+    expect(s.busy).toBe('csv');
+    expect(s.fileName).toBe('houses.csv');
+    expect(stepOf(s)).toBe('upload');
+  });
+
+  it('unlocks the columns step after csvLoaded', () => {
+    const s = loaded();
+    expect(stepOf(s)).toBe('columns');
+    expect(s.busy).toBeNull();
+    expect(s.csv?.rows).toBe(600);
+    expect(canTrain(s)).toBe(false);
+  });
+
+  it('keeps the size warning from csvLoaded', () => {
+    const s = run(initialState, { type: 'csvChosen', file: csvFile }, {
+      type: 'csvLoaded', headers: ['a', 'b'], rows: 600_001, columns: [col('a', 'numeric'), col('b', 'numeric')], warning: 'big',
+    });
+    expect(s.csv?.warning).toBe('big');
+  });
+
+  it('enables training only with a target, a valid task and at least one feature', () => {
+    const s = ready();
+    expect(canTrain(s)).toBe(true);
+    const none = run(s, { type: 'featureToggled', name: 'size', checked: false }, { type: 'featureToggled', name: 'city', checked: false });
+    expect(featureChoices(none)).toEqual([]);
+    expect(canTrain(none)).toBe(false);
+  });
+
+  it('does not enable training while detection is pending', () => {
+    const s = reduce(loaded(), { type: 'targetChosen', target: 'price' });
+    expect(canTrain(s)).toBe(false);
+  });
+
+  it('ignores trainPressed when training is not allowed', () => {
+    const s = reduce(loaded(), { type: 'trainPressed' });
+    expect(s.outbox).toEqual([]);
+    expect(s.training).toBeNull();
+  });
+});
+
+describe('feature columns', () => {
+  it('starts skip columns unchecked and others checked; the target is never a feature', () => {
+    expect(featureChoices(ready())).toEqual([
+      { name: 'size', kind: 'numeric' },
+      { name: 'city', kind: 'categorical' },
+    ]);
+  });
+
+  it('a skip column the person checks is used as categorical', () => {
+    const s = reduce(ready(), { type: 'featureToggled', name: 'id', checked: true });
+    expect(featureChoices(s)).toContainEqual({ name: 'id', kind: 'categorical' });
+  });
+
+  it('a former target becomes a feature again with its own checkbox state', () => {
+    const s = run(ready(), { type: 'targetChosen', target: 'size' });
+    expect(featureChoices(s).map((f) => f.name)).toEqual(['city', 'price']);
+  });
+});
+
+describe('task detection', () => {
+  it('changing the target requests detection and clears the old task', () => {
+    const s = reduce(ready(), { type: 'targetChosen', target: 'city' });
+    expect(s.outbox).toEqual([{ type: 'detectTask', target: 'city' }]);
+    expect(s.target).toBe('city');
+    expect(s.task).toBeNull();
+    expect(s.detection).toBeNull();
+  });
+
+  it('sets the task to the detected one, replacing a task chosen by hand', () => {
+    let s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric });
+    s = reduce(s, { type: 'taskChosen', task: 'regression' });
+    expect(s.task).toBe('regression');
+    s = run(s, { type: 'targetChosen', target: 'size' }, { type: 'taskDetected', detection: binaryNumeric });
+    expect(s.task).toBe('binary');
+  });
+
+  it('offers the detected task plus the alternatives', () => {
+    const s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric });
+    expect(taskOptions(s)).toEqual(['binary', 'regression']);
+    expect(taskOptions(loaded())).toEqual([]);
+  });
+
+  it('refuses a task that is not offered', () => {
+    const s = reduce(ready(), { type: 'taskChosen', task: 'multiclass' });
+    expect(s.task).toBe('regression');
+  });
+
+  it('a failed detection shows its error and disables training', () => {
+    const s = run(loaded(), { type: 'targetChosen', target: 'id' }, {
+      type: 'taskDetected', detection: { ok: false, error: 'only one value' },
+    });
+    expect(s.detection).toEqual({ ok: false, error: 'only one value' });
+    expect(s.task).toBeNull();
+    expect(taskOptions(s)).toEqual([]);
+    expect(canTrain(s)).toBe(false);
+  });
+
+  it('with two quick target changes, waits for the last answer', () => {
+    let s = run(loaded(), { type: 'targetChosen', target: 'size' }, { type: 'targetChosen', target: 'price' });
+    s = reduce(s, { type: 'taskDetected', detection: binaryNumeric });
+    expect(canTrain(s)).toBe(false);
+    s = reduce(s, { type: 'taskDetected', detection: regression });
+    expect(s.task).toBe('regression');
+    expect(canTrain(s)).toBe(true);
+  });
+});
+
+describe('training', () => {
+  it('sends the train request with the choices and the effort', () => {
+    const s = run(ready(), { type: 'effortChosen', effort: 'quick' }, { type: 'trainPressed' });
+    expect(s.outbox).toEqual([{
+      type: 'train', target: 'price', task: 'regression', effort: 'quick',
+      features: [{ name: 'size', kind: 'numeric' }, { name: 'city', kind: 'categorical' }],
+    }]);
+    expect(stepOf(s)).toBe('training');
+    expect(canTrain(s)).toBe(false);
+  });
+
+  it('defaults to balanced effort', () => {
+    expect(initialState.effort).toBe('balanced');
+  });
+
+  it('uses the same time budgets as the tuner', () => {
+    expect(BUDGET_MS).toEqual(BUDGETS);
+  });
+
+  it('progress during tuning shows 1 - msLeft/budget, the trial, the engine and the best score', () => {
+    const s = run(ready(), { type: 'effortChosen', effort: 'quick' }, { type: 'trainPressed' }, {
+      type: 'progress',
+      progress: { phase: 'tuning', trial: 7, engine: 'xgboost', bestByEngine: { xgboost: 0.5, lightgbm: 0.42 }, msLeft: 7_500 },
+    });
+    const p = progressView(s);
+    expect(p?.percent).toBeCloseTo(0.75);
+    expect(p?.label).toBe('75%');
+    expect(p?.trial).toBe(7);
+    expect(p?.engine).toBe('XGBoost');
+    expect(p?.best).toBe('0.42');
+    expect(p?.metric).toBe('RMSE');
+  });
+
+  it('clamps percent to [0, 1]', () => {
+    const base = run(ready(), { type: 'effortChosen', effort: 'quick' }, { type: 'trainPressed' });
+    const prog = (msLeft: number): Response => ({
+      type: 'progress', progress: { phase: 'tuning', trial: 1, engine: 'lightgbm', bestByEngine: {}, msLeft },
+    });
+    expect(progressView(reduce(base, prog(-5)))?.percent).toBe(1);
+    expect(progressView(reduce(base, prog(90_000)))?.percent).toBe(0);
+    expect(progressView(reduce(base, prog(1)))?.best).toBeNull();
+  });
+
+  it('shows "Finishing" with an indeterminate bar in the finishing phase', () => {
+    const s = run(ready(), { type: 'trainPressed' }, {
+      type: 'progress', progress: { phase: 'finishing', trial: 30, engine: 'lightgbm', bestByEngine: { lightgbm: 0.4 }, msLeft: 0 },
+    });
+    expect(progressView(s)?.label).toBe('Finishing');
+    expect(progressView(s)?.percent).toBeNull();
+  });
+
+  it('trained fills the leaderboard, best first, with a star on the first row', () => {
+    const s = run(ready(), { type: 'trainPressed' }, trained);
+    expect(stepOf(s)).toBe('results');
+    expect(s.droppedRows).toBe(3);
+    const rows = leaderboard(s);
+    expect(rows.map((r) => r.engine)).toEqual(['LightGBM 4.7.0', 'XGBoost 3.4.2']);
+    expect(rows.map((r) => r.best)).toEqual([true, false]);
+    expect(rows[0]?.metric).toBe('RMSE');
+    expect(rows[0]?.value).toBe('0.412');
+    expect(rows[0]?.extras).toEqual([{ label: 'MAE', value: '0.3' }, { label: 'R²', value: '0.91' }]);
+    expect(canTrain(s)).toBe(true);
+  });
+
+  it('starting a new training clears the previous results', () => {
+    const s = run(ready(), { type: 'trainPressed' }, trained, { type: 'trainPressed' });
+    expect(s.results).toEqual([]);
+    expect(s.models).toEqual([]);
+    expect(leaderboard(s)).toEqual([]);
+    expect(stepOf(s)).toBe('training');
+  });
+});
+
+describe('stopping', () => {
+  const training = (): AppState => run(ready(), { type: 'trainPressed' }, {
+    type: 'progress', progress: { phase: 'tuning', trial: 2, engine: 'xgboost', bestByEngine: {}, msLeft: 60_000 },
+  });
+
+  it('Stop during tuning sends cancel once and shows "Stopping…" until a result arrives', () => {
+    let s = reduce(training(), { type: 'stopPressed' });
+    expect(s.outbox).toEqual([{ type: 'cancel' }]);
+    expect(progressView(s)?.label).toBe('Stopping…');
+    expect(canStop(s)).toBe(false);
+    s = reduce(s, { type: 'stopPressed' });
+    expect(s.outbox).toEqual([]);
+    s = reduce(s, { type: 'progress', progress: { phase: 'finishing', trial: 2, engine: 'xgboost', bestByEngine: {}, msLeft: 0 } });
+    expect(progressView(s)?.label).toBe('Stopping…');
+    s = reduce(s, trained);
+    expect(s.training).toBeNull();
+    expect(leaderboard(s)).toHaveLength(2);
+  });
+
+  it('Stop during finishing sends cancel again', () => {
+    let s = reduce(training(), { type: 'stopPressed' });
+    s = reduce(s, { type: 'progress', progress: { phase: 'finishing', trial: 2, engine: 'xgboost', bestByEngine: {}, msLeft: 0 } });
+    expect(canStop(s)).toBe(true);
+    s = reduce(s, { type: 'stopPressed' });
+    expect(s.outbox).toEqual([{ type: 'cancel' }]);
+    expect(canStop(s)).toBe(false);
+  });
+
+  it('cancelled returns to the columns step with the choices kept and no results', () => {
+    const s = run(training(), { type: 'stopPressed' }, { type: 'cancelled' });
+    expect(stepOf(s)).toBe('columns');
+    expect(s.target).toBe('price');
+    expect(s.task).toBe('regression');
+    expect(featureChoices(s)).toHaveLength(2);
+    expect(s.results).toEqual([]);
+    expect(s.error).toBeNull();
+    expect(canTrain(s)).toBe(true);
+  });
+});
+
+describe('errors', () => {
+  it('a non-fatal error during training shows the banner and returns to the columns step', () => {
+    const s = run(ready(), { type: 'trainPressed' }, { type: 'error', message: 'No model could be trained.', fatal: false });
+    expect(s.error).toBe('No model could be trained.');
+    expect(stepOf(s)).toBe('columns');
+    expect(s.target).toBe('price');
+    expect(canTrain(s)).toBe(true);
+  });
+
+  it('a non-fatal error while loading a CSV leaves the upload step usable', () => {
+    const s = run(initialState, { type: 'csvChosen', file: csvFile }, { type: 'error', message: 'Only one column.', fatal: false });
+    expect(s.error).toBe('Only one column.');
+    expect(s.busy).toBeNull();
+    expect(stepOf(s)).toBe('upload');
+  });
+
+  it('a fatal error clears the data and asks to load the file again', () => {
+    const s = run(ready(), { type: 'trainPressed' }, { type: 'error', message: 'Out of memory.', fatal: true });
+    expect(s.csv).toBeNull();
+    expect(s.target).toBeNull();
+    expect(s.training).toBeNull();
+    expect(stepOf(s)).toBe('upload');
+    expect(s.error).toMatch(/^Out of memory\. .*load your CSV file again/);
+  });
+
+  it('a fatal error that already says to load the CSV again is not repeated', () => {
+    const msg = 'It has been restarted; load your CSV again.';
+    const s = reduce(ready(), { type: 'error', message: msg, fatal: true });
+    expect(s.error).toBe(msg);
+  });
+
+  it('a fatal error also forgets trained and loaded models', () => {
+    let s = run(ready(), { type: 'trainPressed' }, trained, { type: 'modelFileChosen', name: 'm.fasttree.json', text: '{}' }, {
+      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'],
+    });
+    s = reduce(s, { type: 'error', message: 'boom', fatal: true });
+    expect(s.models).toEqual([]);
+    expect(s.loadedModel).toBeNull();
+    expect(canPredict(s)).toBe(false);
+  });
+
+  it('a new user action clears the banner, and it can be dismissed', () => {
+    const s = run(initialState, { type: 'csvChosen', file: csvFile }, { type: 'error', message: 'x', fatal: false });
+    expect(reduce(s, { type: 'dismissError' }).error).toBeNull();
+    expect(reduce(s, { type: 'csvChosen', file: csvFile }).error).toBeNull();
+  });
+});
+
+describe('predict', () => {
+  const newCsv = new File(['size,city\n'], 'new.csv');
+
+  it('is disabled until there is a trained or loaded model', () => {
+    expect(canPredict(ready())).toBe(false);
+    expect(canPredict(run(ready(), { type: 'trainPressed' }, trained))).toBe(true);
+  });
+
+  it('predicts with the starred model', () => {
+    const s = run(ready(), { type: 'trainPressed' }, trained, { type: 'predictFileChosen', file: newCsv });
+    expect(s.outbox).toEqual([{ type: 'predict', modelIndex: 0, file: newCsv }]);
+    expect(s.busy).toBe('predict');
+  });
+
+  it('loading a model file works on a fresh page and that model is used', () => {
+    let s = reduce(initialState, { type: 'modelFileChosen', name: 'price-xgboost.fasttree.json', text: '{"a":1}' });
+    expect(s.outbox).toEqual([{ type: 'loadModel', text: '{"a":1}' }]);
+    s = reduce(s, { type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size', 'city'] });
+    expect(s.loadedModel).toEqual({ fileName: 'price-xgboost.fasttree.json', engine: 'XGBoost 3.4.2', target: 'price', features: ['size', 'city'] });
+    expect(s.useLoaded).toBe(true);
+    expect(canPredict(s)).toBe(true);
+    s = reduce(s, { type: 'predictFileChosen', file: newCsv });
+    expect(s.outbox).toEqual([{ type: 'predict', modelIndex: 'loaded', file: newCsv }]);
+  });
+
+  it('can go back to the trained model after loading a file', () => {
+    const s = run(ready(), { type: 'trainPressed' }, trained, { type: 'modelFileChosen', name: 'm', text: '{}' }, {
+      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'],
+    }, { type: 'useTrainedModel' }, { type: 'predictFileChosen', file: newCsv });
+    expect(s.outbox).toEqual([{ type: 'predict', modelIndex: 0, file: newCsv }]);
+  });
+
+  it('a new training switches predictions back to the newly trained model', () => {
+    const s = run(initialState, { type: 'modelFileChosen', name: 'm', text: '{}' }, {
+      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'],
+    });
+    const after = run({ ...ready(), loadedModel: s.loadedModel, useLoaded: true }, { type: 'trainPressed' }, trained, {
+      type: 'predictFileChosen', file: newCsv,
+    });
+    expect(after.outbox).toEqual([{ type: 'predict', modelIndex: 0, file: newCsv }]);
+  });
+
+  it('a bad model file shows an error and keeps the previous model', () => {
+    const s = run(initialState, { type: 'modelFileChosen', name: 'x.json', text: 'nope' }, {
+      type: 'error', message: 'Not a fasttree model file.', fatal: false,
+    });
+    expect(s.error).toBe('Not a fasttree model file.');
+    expect(s.loadedModel).toBeNull();
+    expect(s.busy).toBeNull();
+  });
+
+  it('stores the prediction result', () => {
+    const r = { csv: 'a\n1', rows: 1, unseenCategories: 1, unparsedNumbers: 0 };
+    const s = run(ready(), { type: 'trainPressed' }, trained, { type: 'predictFileChosen', file: newCsv }, { type: 'predicted', result: r });
+    expect(s.prediction).toEqual(r);
+    expect(s.busy).toBeNull();
+  });
+});
+
+describe('display helpers', () => {
+  it('names the tuning metric by task', () => {
+    expect(metricName('regression')).toBe('RMSE');
+    expect(metricName('binary')).toBe('Log loss');
+    expect(metricName('multiclass')).toBe('Log loss');
+  });
+
+  it('formats numbers with 4 significant digits', () => {
+    expect(formatNumber(0.412345)).toBe('0.4123');
+    expect(formatNumber(12345.6)).toBe('12350');
+    expect(formatNumber(1)).toBe('1');
+    expect(formatNumber(Number.NaN)).toBe('–');
+  });
+
+  it('lists the top features by gain, scaled to the largest', () => {
+    const imp = Array.from({ length: 12 }, (_, i) => ({ name: `f${i}`, gain: i }));
+    const top = topImportance({ ...result('xgboost', 1), importance: imp });
+    expect(top).toHaveLength(10);
+    expect(top[0]).toEqual({ name: 'f11', share: 1 });
+    expect(top[9]?.name).toBe('f2');
+  });
+
+  it('leaves out features that were never used', () => {
+    const top = topImportance({ ...result('xgboost', 1), importance: [{ name: 'a', gain: 0 }, { name: 'b', gain: 2 }] });
+    expect(top).toEqual([{ name: 'b', share: 1 }]);
+  });
+
+  it('shows classification extras in order', () => {
+    const cls: Response = {
+      ...trained,
+      results: [{ ...result('lightgbm', 0.2), scores: { tuning: 0.2, accuracy: 0.9, auc: 0.95 } }],
+    } as Response;
+    let s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric });
+    s = run(s, { type: 'trainPressed' }, cls);
+    expect(leaderboard(s)[0]?.metric).toBe('Log loss');
+    expect(leaderboard(s)[0]?.extras).toEqual([{ label: 'Accuracy', value: '0.9' }, { label: 'AUC', value: '0.95' }]);
+  });
+});
