@@ -19,7 +19,7 @@ async function run(fakeOpts: FakeOptions, over: Partial<TuneOptions> = {}) {
   const fake = new FakeEngine(fakeOpts);
   const progress: Seen[] = [];
   const opts: TuneOptions = {
-    effort: 'quick', seed: 42, now: fake.now, cancelled: () => false,
+    effort: 'quick', seed: 42, now: fake.now, cancelled: () => false, discard: () => false,
     onProgress: (p) => progress.push({ ...p, bestByEngine: { ...p.bestByEngine }, t: fake.time }),
     yieldToEvents: () => new Promise<void>((r) => setTimeout(r, 0)),
     ...over,
@@ -149,7 +149,7 @@ describe('tune', () => {
     // cancelled from t = 20000 on, i.e. during xgb trial 2 (which started at t = 15000)
     const f = new FakeEngine({ msPerUpdate: 10 });
     const res = await tune(f, enc, 'regression', 0, {
-      effort: 'quick', seed: 42, now: f.now, cancelled: () => f.time >= 20_000,
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => f.time >= 20_000, discard: () => false,
       onProgress: () => {}, yieldToEvents: async () => {},
     });
     expect(res.map((r) => r.engine).sort()).toEqual(['lightgbm', 'xgboost']);
@@ -165,7 +165,7 @@ describe('tune', () => {
   it('cancel before an engine has any trial leaves it out of the result', async () => {
     const f = new FakeEngine({ msPerUpdate: 10 });
     const res = await tune(f, enc, 'regression', 0, {
-      effort: 'quick', seed: 42, now: f.now, cancelled: () => f.time >= 1000,
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => f.time >= 1000, discard: () => false,
       onProgress: () => {}, yieldToEvents: async () => {},
     });
     expect(res.map((r) => r.engine)).toEqual(['xgboost']);
@@ -173,15 +173,47 @@ describe('tune', () => {
     expectAllFreed(f);
   });
 
-  it("cancel during finishing rejects with 'cancelled' and frees everything", async () => {
+  it("discard during finishing (after a stop in tuning) rejects with 'cancelled' and frees everything", async () => {
     let finishing = false;
     const f = new FakeEngine({ msPerUpdate: 10 });
     await expect(tune(f, enc, 'regression', 0, {
-      effort: 'quick', seed: 42, now: f.now, cancelled: () => finishing && f.time >= 30_100,
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => f.time >= 20_000,
+      discard: () => finishing && f.time >= 20_100,
       onProgress: (p) => { if (p.phase === 'finishing') finishing = true; }, yieldToEvents: async () => {},
     })).rejects.toThrow(/^cancelled$/);
-    expect(f.boosters.some((b) => b.fold === FOLDS)).toBe(true);
+    const refits = f.boosters.filter((b) => b.fold === FOLDS);
+    expect(refits).toHaveLength(1);
+    expect(refits[0]!.rounds).toBe(10); // stopped between refit rounds
     expectAllFreed(f);
+  });
+
+  it('discard between engines rejects before the next refit', async () => {
+    let finishing = 0;
+    const f = new FakeEngine({ msPerUpdate: 10 });
+    // turns true once the first engine's refit booster has been freed, i.e. between engines
+    await expect(tune(f, enc, 'regression', 0, {
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => false, discard: () => finishing >= 1 && f.boosters.some((b) => b.fold === FOLDS && b.freed),
+      onProgress: (p) => { if (p.phase === 'finishing') finishing++; }, yieldToEvents: async () => {},
+    })).rejects.toThrow(/^cancelled$/);
+    expect(finishing).toBe(1);
+    expect(f.boosters.filter((b) => b.fold === FOLDS)).toHaveLength(1);
+    expectAllFreed(f);
+  });
+
+  it('discard() has no effect on tuning', async () => {
+    let finishing = false;
+    const discardCalls: boolean[] = [];
+    const f = new FakeEngine({ msPerUpdate: 10 });
+    const res = await tune(f, enc, 'regression', 0, {
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => false,
+      discard: () => { discardCalls.push(finishing); return !finishing; }, // true throughout tuning
+      onProgress: (p) => { if (p.phase === 'finishing') finishing = true; }, yieldToEvents: async () => {},
+    });
+    expect(res.map((r) => r.engine).sort()).toEqual(['lightgbm', 'xgboost']);
+    expect(f.boosters.find((b) => b.engine === 'xgboost' && b.trial === 2 && b.fold === 0)!.rounds).toBe(300);
+    expect(f.time).toBeGreaterThanOrEqual(30_000);
+    expect(discardCalls.length).toBeGreaterThan(0);
+    expect(discardCalls.every((inFinishing) => inFinishing)).toBe(true); // never consulted while tuning
   });
 
   it('awaits yieldToEvents before every trial', async () => {
@@ -189,7 +221,7 @@ describe('tune', () => {
     let resolved = 0;
     const seen: number[] = [];
     await tune(f, enc, 'regression', 0, {
-      effort: 'quick', seed: 42, now: f.now, cancelled: () => false, budgetMs: 255 * 12,
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => false, discard: () => false, budgetMs: 255 * 12,
       onProgress: (p) => { if (p.phase === 'tuning' && seen.length < p.trial) seen.push(resolved); },
       yieldToEvents: () => new Promise<void>((r) => setTimeout(() => { resolved++; r(); }, 0)),
     });

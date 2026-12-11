@@ -16,7 +16,10 @@ export interface TuneOptions {
   effort: Effort;
   seed: number;
   now(): number;
+  /** Tuning phase only: stop trials at the next round and go on to the refit. Not consulted while finishing. */
   cancelled(): boolean;
+  /** Finishing phase only: free everything and reject with 'cancelled'. Not consulted while tuning. */
+  discard(): boolean;
   onProgress(p: TuneProgress): void;
   yieldToEvents(): Promise<void>;
   /** Replaces BUDGETS[effort] when set (tests). */
@@ -109,16 +112,13 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
   if (done.length === 0) {
     throw new Error(`No model could be trained.${lastError ? ` Last engine error: ${lastError}` : ''}`);
   }
-  // cancelled() is a level: if it was already set when tuning stopped, that stop asked for the refit.
-  // Only a cancel that first appears during finishing discards the run.
-  const stoppedInTuning = opts.cancelled();
-  const cancelledInFinishing = () => !stoppedInTuning && opts.cancelled();
   const results: EngineResult[] = [];
   for (const s of done) {
     const best = s.best!;
+    if (results.length > 0 && opts.discard()) throw new Error('cancelled'); // between engines
     opts.onProgress({ phase: 'finishing', trial, engine: s.name, bestByEngine: bestByEngine(), msLeft: 0 });
     await opts.yieldToEvents();
-    results.push(refit(engine, s, best, e, task, numClass, opts.seed, cancelledInFinishing));
+    results.push(refit(engine, s, best, e, task, numClass, opts.seed, opts.discard));
   }
   return results.sort((a, b) => a.scores.tuning - b.scores.tuning);
 }
@@ -133,15 +133,15 @@ function pickLeader(states: EngineState[]): EngineState {
 }
 
 function refit(engine: Engine, s: EngineState, best: TrialOutcome, e: Encoded, task: Task, numClass: number,
-               seed: number, cancelled: () => boolean): EngineResult {
+               seed: number, discard: () => boolean): EngineResult {
   let data: Dataset | null = null;
   let booster: Booster | null = null;
   try {
-    if (cancelled()) throw new Error('cancelled');
+    if (discard()) throw new Error('cancelled');
     data = engine.createDataset(s.name, e.x, e.rows, e.cols, e.y, e.catIdx);
     booster = engine.createBooster(s.name, data, engineParams(s.name, task, numClass, best.params, seed));
     for (let r = 0; r < best.bestRound; r++) {
-      if (cancelled()) throw new Error('cancelled');
+      if (discard()) throw new Error('cancelled');
       booster.update();
     }
     return {
