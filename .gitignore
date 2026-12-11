@@ -15,3 +15,7 @@ engine/build-*/
 web/src/engine/gen/
 web/scripts/out/
 web/scripts/.venv/
+
+# Playwright output
+web/test-results/
+web/playwright-report/

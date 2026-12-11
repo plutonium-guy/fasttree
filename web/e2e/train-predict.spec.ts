@@ -1,0 +1,147 @@
+// The main path, in one browser session: train on Quick, download the model, predict on new data,
+// then load the downloaded model on a fresh page and get the same predictions.
+import { test, type BrowserContext, type Page } from '@playwright/test';
+import { housingNew, housingTrain, parseCsv } from './data';
+import {
+  byId,
+  chooseTarget,
+  columnCheckbox,
+  download,
+  expect,
+  predict,
+  uploadCsv,
+  waitForResults,
+  watchPage,
+} from './helpers';
+
+test.describe.configure({ mode: 'serial' });
+
+let context: BrowserContext;
+let page: Page;
+let problems: string[];
+// Carried from one test to the next.
+let modelFile: { name: string; text: string } | null = null;
+let predictions: string | null = null;
+
+test.beforeAll(async ({ browser, baseURL }) => {
+  context = await browser.newContext({ acceptDownloads: true });
+  page = await context.newPage();
+  problems = watchPage(page, baseURL!);
+  await page.goto('./');
+});
+
+test.afterEach(() => {
+  expect(problems, 'console errors, page errors or requests to other origins').toEqual([]);
+});
+
+test.afterAll(async () => {
+  await context.close();
+});
+
+test('trains XGBoost and LightGBM on Quick while the page stays responsive', async () => {
+  await expect(page.getByRole('heading', { name: 'fasttree' })).toBeVisible();
+  await uploadCsv(page, housingTrain(), 600);
+  await chooseTarget(page, 'price', 'regression', 'quick');
+  await expect(columnCheckbox(page, 'id')).not.toBeChecked();
+  for (const c of ['size', 'rooms', 'city']) await expect(columnCheckbox(page, c)).toBeChecked();
+
+  await byId(page, 'train-button').click();
+  await expect(byId(page, 'progress')).toBeVisible();
+
+  // The page must not freeze while training: the progress text moves on, a disclosure opens and closes
+  // at once, and the main thread keeps running timers on time.
+  const label = page.locator('.progress-label');
+  await expect(label).toHaveText(/^\d+%$/);
+  const first = await label.innerText();
+  await expect(label).not.toHaveText(first, { timeout: 15_000 });
+
+  const advanced = page.locator('details.advanced');
+  await advanced.locator('summary').click();
+  await expect(advanced).toHaveAttribute('open', { timeout: 1_000 });
+  await advanced.locator('summary').click();
+  await expect(advanced).not.toHaveAttribute('open', { timeout: 1_000 });
+
+  const longestGapMs = await page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        let last = performance.now();
+        let longest = 0;
+        const end = last + 2_000;
+        const tick = () => {
+          const now = performance.now();
+          longest = Math.max(longest, now - last);
+          last = now;
+          if (now < end) setTimeout(tick, 10);
+          else resolve(longest);
+        };
+        setTimeout(tick, 10);
+      }),
+  );
+  expect(longestGapMs).toBeLessThan(500);
+  await expect(byId(page, 'progress')).toBeVisible(); // still training: the checks above ran during it
+
+  const rows = await waitForResults(page);
+  expect(rows.every((r) => r.includes('RMSE'))).toBe(true);
+  expect(rows[0]).toContain('★');
+});
+
+test('downloads the model file and the raw model', async () => {
+  const best = byId(page, 'leaderboard-row').first();
+  const engine = (await best.innerText()).includes('XGBoost') ? 'xgboost' : 'lightgbm';
+
+  const model = await download(page, best.getByTestId('download-model'));
+  expect(model.name).toBe(`price-${engine}.fasttree.json`);
+  const parsed = JSON.parse(model.text) as Record<string, unknown>;
+  expect(parsed.format).toBe('fasttree-model');
+  expect(parsed.formatVersion).toBe(1);
+  expect(parsed.engine).toBe(engine);
+  expect(parsed.engineVersion).toBe(engine === 'xgboost' ? '3.4.2' : '4.7.0');
+  modelFile = model;
+
+  const raw = await download(page, best.getByTestId('download-raw'));
+  if (engine === 'xgboost') {
+    expect(raw.name).toBe('price.xgboost.json');
+    expect(JSON.parse(raw.text)).toHaveProperty('learner');
+  } else {
+    expect(raw.name).toBe('price.lightgbm.txt');
+    expect(raw.text.startsWith('tree\n')).toBe(true);
+  }
+});
+
+test('predicts on a CSV with reordered columns and an extra column', async () => {
+  const file = housingNew();
+  const text = await predict(page, file, 50);
+  await expect(page.getByText('1 value was a category the model never saw')).toBeVisible();
+
+  const input = parseCsv(file.buffer.toString('utf8'));
+  const out = parseCsv(text);
+  expect(out.header).toEqual([...input.header, 'prediction']);
+  expect(out.rows).toHaveLength(50);
+  out.rows.forEach((r, i) => {
+    expect(r.slice(0, input.header.length)).toEqual(input.rows[i]);
+    expect(Number.isFinite(Number(r[input.header.length]))).toBe(true);
+  });
+  predictions = text;
+});
+
+test('a fresh page loads the downloaded model file and predicts the same', async ({ browser, baseURL }) => {
+  expect(modelFile).not.toBeNull();
+  const fresh = await browser.newContext({ acceptDownloads: true });
+  try {
+    const p = await fresh.newPage();
+    const freshProblems = watchPage(p, baseURL!);
+    await p.goto('./');
+    await byId(p, 'model-input').setInputFiles({
+      name: modelFile!.name,
+      mimeType: 'application/json',
+      buffer: Buffer.from(modelFile!.text),
+    });
+    await expect(p.getByText('Using the model file')).toBeVisible();
+    await expect(p.getByText(modelFile!.name)).toBeVisible();
+    const text = await predict(p, housingNew(), 50);
+    expect(text).toBe(predictions);
+    expect(freshProblems, 'console errors, page errors or requests to other origins').toEqual([]);
+  } finally {
+    await fresh.close();
+  }
+});
