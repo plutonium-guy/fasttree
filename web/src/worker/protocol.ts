@@ -31,7 +31,9 @@ export type Request =
       /** A number over time: learn from the history and forecast ahead. */
       forecast?: ForecastChoice;
       /** Number columns the model must follow in one direction (a number or two answers only): 1 never lowers, -1 never raises. */
-      monotone?: Record<string, 1 | -1> }
+      monotone?: Record<string, 1 | -1>;
+      /** Set aside the latest rows by this date column instead of random ones. Not for forecasts or several labels. */
+      testBy?: string }
   /** `phase` is the training phase the page showed when Stop was pressed. */
   | { type: 'cancel'; phase: 'tuning' | 'finishing' }
   | { type: 'loadModel'; text: string }
@@ -42,11 +44,15 @@ export type Request =
   /** One row typed in by hand: a cell of text per feature name. `id` comes back with the answer. */
   | { type: 'predictOne'; modelIndex: number | 'loaded'; values: Record<string, string>; id: number }
   /** The trained model's answers for the rows set aside, compared between the groups `column` makes of them. `id` comes back with the answer. */
-  | { type: 'compare'; column: string; modelIndex: number; id: number }
+  /** `on`: the rows set aside in training (default), or the last predicted file that held the answers too. */
+  | { type: 'compare'; column: string; modelIndex: number; id: number; on?: 'file' }
   /** Puts back models trained earlier (kept by the page across a reload). No response. */
   | { type: 'restoreModels'; models: ModelFile[] };
 
 /** One trained engine, best first. `importance` follows the schema's feature order (unsorted). */
+/** One row the model was checked on: what was true, what it answered, and which columns moved the answer most. */
+export interface Example { title: string; actual: string; answer: OneAnswer }
+
 export interface TrainedResult {
   engine: EngineName;
   version: string;
@@ -59,8 +65,10 @@ export interface TrainedResult {
   check?: HoldoutCheck;
   /** Which rows the scores and the check come from. Absent in results kept from an older version. */
   checkedOn?: CheckedOn;
+  /** The best model only: a few of the rows set aside, with what it answered and why. */
+  examples?: Example[];
   /** A mix: this share (`weight`) of `engine`'s answers, the rest from the library named here. */
-  blend?: { engine: EngineName; version: string; weight: number };
+  blend?: { engine: EngineName; version: string; weight: number; weights?: number[] };
 }
 
 export type Response =
@@ -78,6 +86,6 @@ export type Response =
   | { type: 'modelLoaded'; engine: EngineName; version: string; target: string; features: string[]; schema: Schema }
   | { type: 'predicted'; result: PredictionResult }
   | { type: 'predictedOne'; id: number; answer: OneAnswer }
-  | { type: 'compared'; id: number; summary: GroupSummary }
+  | { type: 'compared'; id: number; summary: GroupSummary; on?: 'file' }
   /** `aside`: the failed request was a side question; nothing else the page waits for is affected. */
   | { type: 'error'; message: string; fatal: boolean; aside?: boolean };

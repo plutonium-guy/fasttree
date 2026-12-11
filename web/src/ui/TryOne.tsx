@@ -1,4 +1,5 @@
 // One row typed in by hand: the answer appears as the person types, with what moved it.
+import { cutText } from '../tuner/metrics';
 import { useEffect, useState } from 'preact/hooks';
 import type { Schema } from '../data/encode';
 import type { OneAnswer, Reason } from '../model/predict';
@@ -39,7 +40,7 @@ function Answer({ answer, target }: { answer: OneAnswer; target: string }) {
             {answer.cut ? (
               <span class="one-sure">
                 {' '}
-                (chance of “{answer.cut.label}”: {Math.round(answer.cut.chance * 100)}%, given from {Math.round(answer.cut.from * 100)}% on)
+                (chance of “{answer.cut.label}”: {chanceText(answer.cut.chance, answer.cut.from)}, given from {cutText(answer.cut.from)} on)
               </span>
             ) : (
               answer.probability !== null && <span class="one-sure"> ({Math.round(answer.probability * 100)}% sure)</span>
@@ -164,6 +165,10 @@ function Form({ state, dispatch, schema, order }: { state: AppState; dispatch: D
     </div>
   );
 }
+
+/** A chance next to its cut-off: in tenths of a percent where the cut-off is, so the two can be compared. */
+const chanceText = (chance: number, from: number): string =>
+  from < 0.01 || from > 0.99 ? `${Number((chance * 100).toFixed(1))}%` : `${Math.round(chance * 100)}%`;
 
 export function TryOne({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
   const schema = activeSchema(state);

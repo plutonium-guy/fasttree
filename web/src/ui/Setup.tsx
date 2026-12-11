@@ -1,3 +1,4 @@
+import { HOLIDAY_COUNTRIES } from '../data/holidays';
 import { HowDecided } from './HowDecided';
 import type { Effort } from '../tuner/tune';
 import type { Task } from '../types';
@@ -5,7 +6,7 @@ import type { Dispatch } from './App';
 import { DataCharts } from './DataCharts';
 import { FilterPanel } from './FilterPanel';
 import { MAX_HORIZON } from '../data/forecast';
-import { canRule, knownOptions, alsoChosen, alsoOptions, canForecast, dateColumns, forecastChoice, seriesOptions, canTrain, featureChoices, featureKind, taskOptions, type AppState, type FeatureKind } from './state';
+import { canRule, knownOptions, testByChosen, trainingTask, alsoChosen, alsoOptions, canForecast, dateColumns, forecastChoice, seriesOptions, canTrain, featureChoices, featureKind, taskOptions, type AppState, type FeatureKind } from './state';
 
 const TASK_LABELS: Record<Task, string> = {
   regression: 'a number',
@@ -292,11 +293,45 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
                 </div>
                 <p class="hint">
                   It forecasts every step up to that one; near steps get models of their own, so they use the newest
-                  values. Daily data without weekends is read as working days. A missing date is filled with the value
-                  before it: if a missing day means zero, put the zero in the file. The ticked columns below are used
+                  values. Daily data without weekends is read as working days. The ticked columns below are used
                   as they were at the time the forecast is made; the date’s own month, weekday and so on are those of
                   the day being forecast.
                 </p>
+                <div class="field-row">
+                  <label for="forecast-fill">A date missing from the file</label>
+                  <select
+                    id="forecast-fill"
+                    data-testid="forecast-fill"
+                    disabled={locked}
+                    value={state.forecast.zero ? 'zero' : 'previous'}
+                    onChange={(e) => dispatch({ type: 'forecastChanged', change: { zero: e.currentTarget.value === 'zero' } })}
+                  >
+                    <option value="previous">keeps the value before it (a level: a price, a stock, a balance)</option>
+                    <option value="zero">counts as 0 (an amount per day: sales, visits, payments)</option>
+                  </select>
+                </div>
+                <div class="field-row">
+                  <label for="forecast-holidays">Public holidays of</label>
+                  <select
+                    id="forecast-holidays"
+                    data-testid="forecast-holidays"
+                    disabled={locked}
+                    value={state.forecast.holidays ?? ''}
+                    onChange={(e) => dispatch({ type: 'forecastChanged', change: { holidays: e.currentTarget.value } })}
+                  >
+                    <option value="">no country: do not use holidays</option>
+                    {Object.entries(HOLIDAY_COUNTRIES).map(([code, name]) => (
+                      <option key={code} value={code}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                  <span class="hint">
+                    For daily histories: the model is told which days are public holidays and how far the next one is.
+                    Worked out from the calendar on this page, nationwide holidays only; for others, add a column and
+                    tick it as known in advance.
+                  </span>
+                </div>
                 {(() => {
                   const f = forecastChoice(state);
                   const options = f ? knownOptions(state, f.date, f.series) : [];
@@ -426,6 +461,31 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
                 that they are true frequencies again; otherwise they lean towards rare answers.
               </p>
             </>
+          )}
+
+          {forecastChoice(state) === null && state.task !== null && trainingTask(state) !== 'multilabel' && dateColumns(state).filter((c) => c !== state.target).length > 0 && (
+            <div class="field-row">
+              <label for="test-by">Rows set aside for the final check</label>
+              <select
+                id="test-by"
+                data-testid="test-by"
+                disabled={locked}
+                value={testByChosen(state) ?? ''}
+                onChange={(e) => dispatch({ type: 'testByChosen', column: e.currentTarget.value === '' ? null : e.currentTarget.value })}
+              >
+                <option value="">a fifth picked at random</option>
+                {dateColumns(state).filter((c) => c !== state.target).map((c) => (
+                  <option key={c} value={c}>
+                    the latest fifth by “{c}”
+                  </option>
+                ))}
+              </select>
+              <span class="hint">
+                Choose the latest rows when the model will be used on times after the ones in the file (loans granted
+                later, next month’s customers): it is then judged on a period it has not seen, which is harder and more
+                honest than random rows.
+              </span>
+            </div>
           )}
 
           {canRule(state) && featureChoices(state).some((f) => f.kind === 'numeric') && (

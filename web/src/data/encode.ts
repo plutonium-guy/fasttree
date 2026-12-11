@@ -45,6 +45,8 @@ export interface Schema {
   forecast?: ForecastSpec;
   /** Two answers only: the correction that turns the model's chance into how often the answer is true. */
   calibration?: Calibration;
+  /** Several categories or labels: a correction per category or label (null: none for that one). */
+  calibrations?: (Calibration | null)[];
   /** Columns the model was made to follow in one direction: 1 = a higher value never lowers the prediction (or the chance of the second answer), -1 = never raises it. */
   monotone?: Record<string, 1 | -1>;
 }

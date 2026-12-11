@@ -4,15 +4,19 @@
 import { pick, subset, targetsOf, type Encoded, type Schema } from '../data/encode';
 import type { Engine } from '../engine/types';
 import type { BlendPart } from '../model/modelFile';
-import { mix, openText } from '../model/open';
+import { mix, mixEach, openText } from '../model/open';
 import type { Task } from '../types';
 import { refitModel } from './helper';
-import { calibrate, computeScores, fitCalibration, holdoutCheck, lossOf, reliability, scorecard, type Calibration, type CheckSet, type HoldoutCheck, type Scores } from './metrics';
+import { calibrate, computeScores, correct, fitCalibration, holdoutCheck, lossOf, reliability, scorecard, snapCut, type Calibration, type CheckSet, type Correction, type HoldoutCheck, type Scores } from './metrics';
 import { validTargets } from './trial';
 import type { EngineResult } from './tune';
 
 /** Where a model's numbers come from: rows set aside before the search, or the rows the search itself validated on. */
-export interface CheckedOn { kind: 'test' | 'validation'; rows: number }
+export interface CheckedOn {
+  kind: 'test' | 'validation'; rows: number;
+  /** The rows set aside are the latest ones by this date column, from this date on. Absent: picked at random. */
+  latest?: { column: string; from: string };
+}
 
 export interface Candidate {
   /** With the final model, its scores and its check. For a blend: the main model's fields. */
@@ -33,6 +37,8 @@ export interface FinishContext {
   task: Task;
   numClass: number;
   schema: Schema;
+  /** Set when the rows set aside are the latest by date. */
+  latest?: { column: string; from: string };
   seed: number;
   ctl: { now(): number; yieldToEvents(): Promise<void>; stopped(): boolean };
   onStep(note: string): void;
@@ -40,8 +46,8 @@ export interface FinishContext {
 
 const outputsOf = (task: Task, numClass: number): number => (task === 'multiclass' || task === 'multilabel' ? numClass : 1);
 
-/** The cut-off, as the page keeps it: whole percents, never 0 or 1. */
-export const roundCut = (v: number): number => Math.min(0.99, Math.max(0.01, Math.round(v * 100) / 100));
+/** The cut-off, as the page keeps it: whole percents, tenths of a percent near the ends, never 0 or 1. */
+export const roundCut = snapCut;
 
 /** One column of side-by-side label answers. */
 function column(pred: Float64Array, k: number, width: number): Float64Array {
@@ -93,6 +99,59 @@ export function blendShare(task: Task, numOutputs: number, targets: { y: Float32
   return best.value < alone * (1 - 1e-3) ? best : { share: at(1) <= at(0) ? 1 : 0, value: alone };
 }
 
+/** Most categories for which each is given a share of its own in a mix. */
+export const MAX_SHARE_CLASSES = 12;
+
+/**
+ * A share per category or label, in tenths, starting from the one share that suits all of them.
+ * Null unless that lowers the validation loss by more than noise.
+ */
+export function sharesEach(
+  task: Task, numOutputs: number, targets: { y: Float32Array; weights?: Float32Array; label?: number }[], a: Float64Array[], b: Float64Array[], share: number, value: number,
+): { shares: number[]; value: number } | null {
+  const shares = new Array<number>(numOutputs).fill(share);
+  const tenths = Array.from({ length: 11 }, (_, i) => i / 10);
+  let total: number;
+  if (task === 'multilabel') {
+    // Each label has a model of its own: its share is chosen on its own rows.
+    let sum = 0;
+    for (let k = 0; k < numOutputs; k++) {
+      const mine = targets.map((t, i) => ({ t, i })).filter((x) => (x.t.label ?? 0) === k);
+      const at = (s: number): number => mine.reduce((n, x) => n + lossOf('binary', x.t.y, mix(a[x.i]!, b[x.i]!, s), 1, x.t.weights), 0) / Math.max(1, mine.length);
+      let best = at(share);
+      for (const s of tenths) {
+        const v = at(s);
+        if (v < best) {
+          best = v;
+          shares[k] = s;
+        }
+      }
+      sum += best;
+    }
+    total = sum / numOutputs;
+  } else if (task === 'multiclass') {
+    // Every try rescores every row: with many categories that is too slow for what it gains.
+    if (numOutputs > MAX_SHARE_CLASSES) return null;
+    const at = (): number => targets.reduce((n, t, i) => n + lossOf('multiclass', t.y, mixEach(a[i]!, b[i]!, shares, 1, true), numOutputs, t.weights), 0) / targets.length;
+    total = at();
+    for (let k = 0; k < numOutputs; k++) {
+      const start = shares[k]!;
+      let best = start;
+      for (const s of tenths) {
+        shares[k] = s;
+        const v = at();
+        if (v < total) {
+          total = v;
+          best = s;
+        }
+      }
+      shares[k] = best;
+    }
+  } else return null;
+  if (shares.every((s) => s === share) || !(total < value * (1 - 1e-3))) return null;
+  return { shares, value: total };
+}
+
 function normalised(v: number[]): number[] {
   let sum = 0;
   for (const x of v) sum += x;
@@ -122,27 +181,64 @@ export async function finish(engine: Engine, results: EngineResult[], c: FinishC
     }
   }
 
-  const calibrationOf = (oof: Float64Array[] | undefined): Calibration | null => {
+  const calibrationOf = (oof: Float64Array[] | undefined): Correction | null => {
     // Only where it can be checked afterwards on rows it was not fitted on.
-    if (task !== 'binary' || !testData || !oof || !haveOof) return null;
-    const y: number[] = [];
-    const p: number[] = [];
-    targets.forEach((t, i) => {
-      for (let r = 0; r < t.y.length; r++) {
-        y.push(t.y[r]!);
-        p.push(oof[i]![r]!);
-      }
-    });
-    const cal = fitCalibration(y, p);
-    if (!cal || !c.schema.balanced) return cal;
-    // An answer so rare that the cut-off training aimed at would fall under 1%, finer than the
-    // page keeps: leave the chances as the model gives them.
-    const aimed = calibrate(0.5, cal);
-    return aimed < 0.01 || aimed > 0.99 ? null : cal;
+    if (task === 'regression' || !testData || !oof || !haveOof) return null;
+    if (task === 'binary') {
+      const y: number[] = [];
+      const p: number[] = [];
+      targets.forEach((t, i) => {
+        for (let r = 0; r < t.y.length; r++) {
+          y.push(t.y[r]!);
+          p.push(oof[i]![r]!);
+        }
+      });
+      const cal = fitCalibration(y, p);
+      if (!cal || !c.schema.balanced) return cal;
+      // An answer so rare that the cut-off training aimed at would fall under 0.1%: leave the chances as the model gives them.
+      const aimed = calibrate(0.5, cal);
+      return aimed < 0.001 || aimed > 0.999 ? null : cal;
+    }
+    // Weighted-up answers are picked by the largest chance (or from 50% on): correcting the chances
+    // would change which answers are given, so they are left to lean.
+    if (c.schema.balanced) return null;
+    const each: (Calibration | null)[] = [];
+    for (let k = 0; k < numOutputs; k++) {
+      const y: number[] = [];
+      const p: number[] = [];
+      targets.forEach((t, i) => {
+        if (task === 'multilabel') {
+          if ((t.label ?? 0) !== k) return;
+          for (let r = 0; r < t.y.length; r++) {
+            y.push(t.y[r]!);
+            p.push(oof[i]![r]!);
+          }
+        } else {
+          for (let r = 0; r < t.y.length; r++) {
+            y.push(Math.round(t.y[r]!) === k ? 1 : 0);
+            p.push(oof[i]![r * numOutputs + k]!);
+          }
+        }
+      });
+      each.push(fitCalibration(y, p));
+    }
+    if (each.every((x) => x === null)) return null;
+    if (task === 'multiclass') {
+      // Each category is corrected on its own and the row rescaled: keep it only if the rows it was fitted on agree.
+      let before = 0;
+      let after = 0;
+      targets.forEach((t, i) => {
+        before += lossOf('multiclass', t.y, oof[i]!, numOutputs);
+        after += lossOf('multiclass', t.y, correct(oof[i]!, 'multiclass', numOutputs, each), numOutputs);
+      });
+      if (!(after < before)) return null;
+    }
+    return each;
   };
 
-  const schemaWith = (cal: Calibration | null): Schema => {
+  const schemaWith = (cal: Correction | null): Schema => {
     if (!cal) return c.schema;
+    if (Array.isArray(cal)) return { ...c.schema, calibrations: cal };
     // Trained with rare answers weighted up: keep giving the answers that training aimed at,
     // which is the corrected chance a model's own 50% turns into.
     const cut = c.schema.balanced ? roundCut(calibrate(0.5, cal)) : 0.5;
@@ -153,9 +249,9 @@ export async function finish(engine: Engine, results: EngineResult[], c: FinishC
     const t = targetsOf(testData!);
     return task === 'multilabel' ? t.map((x, l) => ({ y: x.y, pred: column(pred, l, numOutputs), label: l })) : [{ y: testData!.y, pred }];
   };
-  const corrected = (raw: Float64Array, cal: Calibration | null): Float64Array => (cal ? raw.map((p) => calibrate(p, cal)) : raw);
+  const corrected = (raw: Float64Array, cal: Correction | null): Float64Array => correct(raw, task, numOutputs, cal);
 
-  interface Draft { result: EngineResult; cal: Calibration | null; testPred?: Float64Array; blendWith?: { index: number; share: number } }
+  interface Draft { result: EngineResult; cal: Correction | null; testPred?: Float64Array; blendWith?: { index: number; share: number; shares?: number[] } }
   const drafts: Draft[] = results.map((r, i) => {
     const cal = calibrationOf(r.oof);
     if (!testData) return { result: r, cal: null };
@@ -170,19 +266,25 @@ export async function finish(engine: Engine, results: EngineResult[], c: FinishC
     const [a, b] = results as [EngineResult, EngineResult];
     const { share, value } = blendShare(lossTask, numOutputs, targets, a.oof!, b.oof!);
     if (share > 0 && share < 1) {
-      const oof = a.oof!.map((p, i) => mix(p, b.oof![i]!, share));
+      // Several categories or labels: one may be better served by one library than another.
+      const each = numOutputs > 1 ? sharesEach(task, numOutputs, targets, a.oof!, b.oof!, share, value) : null;
+      const blendOf = (x: Float64Array, y: Float64Array): Float64Array => (each ? mixEach(x, y, each.shares, 1, task === 'multiclass') : mix(x, y, share));
+      const oof = task === 'multilabel' && each
+        ? a.oof!.map((p, i) => mix(p, b.oof![i]!, each.shares[targets[i]!.label ?? 0]!))
+        : a.oof!.map((p, i) => blendOf(p, b.oof![i]!));
       const cal = calibrationOf(oof);
       let scored: { scores: Omit<Scores, 'tuning'>; check: HoldoutCheck };
       let testPred: Float64Array | undefined;
       if (testData) {
-        testPred = corrected(mix(rawTest[0]!, rawTest[1]!, share), cal);
+        testPred = corrected(blendOf(rawTest[0]!, rawTest[1]!), cal);
         scored = evaluate(task, testSets(testPred), numOutputs);
       } else {
         scored = evaluate(task, targets.map((t, i) => ({ y: t.y, pred: oof[i]!, label: t.label })), numOutputs);
       }
+      const mean = each ? Math.min(0.99, Math.max(0.01, Number((each.shares.reduce((x, y) => x + y, 0) / each.shares.length).toFixed(2)))) : share;
       mixed = {
-        result: { ...a, scores: { tuning: value, ...scored.scores }, check: scored.check, trials: a.trials + b.trials },
-        cal, ...(testPred ? { testPred } : {}), blendWith: { index: 1, share },
+        result: { ...a, scores: { tuning: each ? each.value : value, ...scored.scores }, check: scored.check, trials: a.trials + b.trials },
+        cal, ...(testPred ? { testPred } : {}), blendWith: { index: 1, share: mean, ...(each ? { shares: each.shares } : {}) },
       };
     }
   }
@@ -201,18 +303,19 @@ export async function finish(engine: Engine, results: EngineResult[], c: FinishC
   }
 
   const checkedOn: CheckedOn = testData
-    ? { kind: 'test', rows: testData.rows }
+    ? { kind: 'test', rows: testData.rows, ...(c.latest ? { latest: c.latest } : {}) }
     : { kind: 'validation', rows: folds.reduce((n, f) => n + f.valid.length, 0) };
   const out: Candidate[] = [];
   if (mixed && mixed.blendWith) {
     const [a, b] = finals as [EngineResult, EngineResult];
     const share = mixed.blendWith.share;
     const ia = normalised(a.importance);
+    // (Importance is mixed with the average share.)
     const ib = normalised(b.importance);
     out.push({
       result: { ...mixed.result, modelText: a.modelText, importance: ia.map((v, i) => share * v + (1 - share) * (ib[i] ?? 0)) },
       schema: schemaWith(mixed.cal),
-      blend: { engine: b.engine, engineVersion: b.version, nativeModel: b.modelText, params: b.params, rounds: b.rounds, weight: share },
+      blend: { engine: b.engine, engineVersion: b.version, nativeModel: b.modelText, params: b.params, rounds: b.rounds, weight: share, ...(mixed.blendWith.shares ? { weights: mixed.blendWith.shares } : {}) },
       checkedOn,
       ...(mixed.testPred ? { testPred: mixed.testPred } : {}),
     });

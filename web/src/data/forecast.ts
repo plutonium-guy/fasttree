@@ -7,6 +7,7 @@
 // since that earlier value, so a series that keeps climbing can be followed beyond the values
 // seen in training. Several such models are kept, one per look-ahead, so that the nearest steps
 // are forecast from the newest values.
+import { HOLIDAY_COUNTRIES, daysToHoliday, isHoliday } from './holidays';
 import type { Table } from './csv';
 import { isMissing, parseNumber } from './detect';
 import { DataError, type Schema } from './encode';
@@ -26,6 +27,10 @@ export interface ForecastChoice {
   horizon: number;
   /** Columns whose future values are known when the forecast is made (a planned price, a holiday). These are also among `carried`. */
   known?: string[];
+  /** A missing date means nothing happened: it counts as 0 instead of taking the value before it. */
+  fill?: 'zero';
+  /** A country whose public holidays the model is told of (a code of `HOLIDAY_COUNTRIES`); daily histories only. */
+  holidays?: string;
 }
 
 /** One look-ahead that has a model of its own. */
@@ -96,7 +101,8 @@ function column(t: Table, name: string): string[] {
   return col;
 }
 
-function dayNumber(cell: string, order: DateOrder): number | null {
+/** The day a date cell names, counted from 1970-01-01; null when it is not a date. */
+export function dayNumber(cell: string, order: DateOrder): number | null {
   const p = dateParts(cell, order);
   return p ? Math.round(Date.UTC(p.year, p.month - 1, p.day) / DAY) : null;
 }
@@ -239,6 +245,9 @@ function slot(day: number, step: Step, first: number): number | null {
   return Number.isInteger(k) ? k : null;
 }
 
+/** Longest history, in steps, that is laid out with zeros for its missing dates. */
+const MAX_ZERO_STEPS = 200_000;
+
 /** A history with more missing dates than this, relative to its rows, is not filled: its steps stay rows. */
 const MAX_FILL = 2;
 
@@ -247,7 +256,7 @@ const MAX_FILL = 2;
  * them. Null when a series does not fit it: a date off the calendar, two rows in one step, or
  * more holes than history.
  */
-export function onGrid(series: Series[], step: Step): { series: Series[]; filled: number } | null {
+export function onGrid(series: Series[], step: Step, zero = false): { series: Series[]; filled: number } | null {
   const out: Series[] = [];
   let filled = 0;
   for (const s of series) {
@@ -260,15 +269,17 @@ export function onGrid(series: Series[], step: Step): { series: Series[]; filled
     }
     for (let i = 1; i < at.length; i++) if (at[i]! <= at[i - 1]!) return null;
     const length = at[at.length - 1]! - at[0]! + 1;
-    if (length - at.length > MAX_FILL * at.length + 10) return null;
+    // Days on which nothing happened may well outnumber the others: any number of zeros is a history too.
+    if (zero ? length > MAX_ZERO_STEPS : length - at.length > MAX_FILL * at.length + 10) return null;
     const g: Series = { key: s.key, rows: [], days: [], y: [], real: [], byDay: s.byDay };
     for (let i = 0; i < at.length; i++) {
       if (i > 0) {
         for (let k = at[i - 1]! + 1; k < at[i]!; k++) {
           g.rows.push(g.rows[g.rows.length - 1]!);
-          g.y.push(g.y[g.y.length - 1]!);
+          g.y.push(zero ? 0 : g.y[g.y.length - 1]!);
           g.days.push(addSteps(g.days[g.days.length - 1]!, 1, step));
-          g.real.push(false);
+          // A zero is something that happened (nothing was sold): the model learns to forecast it. A repeated value is not.
+          g.real.push(zero);
           filled++;
         }
       }
@@ -295,6 +306,9 @@ const meanName = (target: string, w: number, h: number) => `${target}, average o
 const changeName = (target: string, over: number, h: number) => `${target}, change over ${over} up to ${h} back`;
 const carriedName = (col: string, h: number) => `${col}, ${h} back`;
 const knownName = (col: string) => `${col}, known ahead`;
+export const HOLIDAY_FEATURES = ['public holiday', 'days to the next public holiday'] as const;
+/** Holidays are told of where a step is a day. */
+export const holidaysFit = (step: Step): boolean => step.unit === 'weekday' || (step.unit === 'day' && step.n === 1);
 
 /** Which earlier values and averages fit a history of this length. */
 function reach(horizon: number, length: number): { offsets: number[]; windows: number[] } {
@@ -350,6 +364,10 @@ function cellsFor(s: Series, p: number, day: number, spec: ForecastSpec, h: numb
   // Known in advance: the row of the day itself, which for the future is a row without a value yet.
   const own = s.byDay.get(day);
   for (const col of cols.known) out.push(own === undefined ? '' : (col[own] ?? ''));
+  if (spec.holidays) {
+    out.push(isHoliday(spec.holidays, day) ? '1' : '0');
+    out.push(String(daysToHoliday(spec.holidays, day)));
+  }
   if (spec.calendar.length > 0) {
     const d = new Date(day * DAY);
     const parts = { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate(), weekday: d.getUTCDay() === 0 ? 7 : d.getUTCDay() };
@@ -373,6 +391,7 @@ export function forecastFeatures(spec: ForecastSpec, target: string, kinds: Reco
     { name: changeName(target, 1, h), kind: 'numeric' as const },
     ...spec.carried.map((c) => ({ name: carriedName(c, h), kind: kinds[c] ?? ('categorical' as const) })),
     ...(spec.known ?? []).map((c) => ({ name: knownName(c), kind: kinds[c] ?? ('categorical' as const) })),
+    ...(spec.holidays ? HOLIDAY_FEATURES.map((name) => ({ name, kind: 'numeric' as const })) : []),
     ...spec.calendar.map((name) => ({ name, kind: 'numeric' as const })),
     ...(spec.series !== null ? [{ name: spec.series, kind: 'categorical' as const }] : []),
   ];
@@ -412,8 +431,13 @@ export function readHistory(t: Table, target: string, choice: ForecastChoice, fe
   const raw = readSeries(t, target, { ...choice, order });
   if (raw.series.length === 0) throw new DataError(`No row has both a date in "${choice.date}" and a number in "${target}".`);
   const step = stepOf(raw.series);
-  const grid = onGrid(raw.series, step);
+  const zero = choice.fill === 'zero';
+  const grid = onGrid(raw.series, step, zero);
+  if (zero && !grid) {
+    throw new DataError(`Counting a missing date as 0 needs dates that follow one calendar (every day, every working day, every week or every month, one row per date${choice.series !== null ? ' in a series' : ''}). The dates in "${choice.date}" do not, so choose the other way of filling.`);
+  }
   const series = grid ? grid.series : raw.series;
+  const holidays = choice.holidays !== undefined && HOLIDAY_COUNTRIES[choice.holidays] !== undefined && holidaysFit(step) ? choice.holidays : undefined;
   const lengths = series.map((s) => s.y.length).sort((a, b) => a - b);
   const typical = lengths[(lengths.length - 1) >> 1]!;
   const calendar = features.filter((f) => t.derived?.[f.name] === choice.date).map((f) => f.name);
@@ -425,6 +449,7 @@ export function readHistory(t: Table, target: string, choice: ForecastChoice, fe
   const known = others.filter((f) => ahead.has(f.name));
   const spec: ForecastSpec = {
     date: choice.date, series: choice.series, horizon: choice.horizon, ...(known.length > 0 ? { known: known.map((f) => f.name) } : {}),
+    ...(zero && grid ? { fill: 'zero' as const } : {}), ...(holidays ? { holidays } : {}),
     order, step, ...reach(choice.horizon, typical), relative: true, carried: carried.map((f) => f.name), calendar, ...(grid ? { grid: true } : {}),
   };
   const kinds = Object.fromEntries(others.map((f) => [f.name, f.kind]));
@@ -534,6 +559,30 @@ export function periodsOf(moments: Moment[], testFrom: number, parts: number): {
   return out;
 }
 
+/**
+ * The rows a model's longest look-ahead would have learned from in `t`, built as in training:
+ * for seeing whether a newer history still looks like the one it learned from. Null when the
+ * file does not hold what is needed.
+ */
+export function historyRows(t: Table, schema: Schema): Table | null {
+  const spec = schema.forecast;
+  if (!spec) return null;
+  try {
+    const known = spec.known ?? [];
+    const raw = readSeries(t, schema.target, spec);
+    if (raw.series.length === 0) return null;
+    const grid = spec.grid ? onGrid(raw.series, spec.step, spec.fill === 'zero') : null;
+    const history: History = {
+      target: schema.target, spec, features: schema.features.map((f) => ({ name: f.name, kind: f.kind })), series: grid ? grid.series : raw.series,
+      cols: { carried: spec.carried.map((name) => column(t, name)), known: known.map((name) => column(t, name)) },
+      dropped: raw.dropped, gaps: 0, filled: grid ? grid.filled : 0, future: raw.future,
+    };
+    return stepRows(history, spec.horizon).table;
+  } catch {
+    return null;
+  }
+}
+
 /** One forecast: a series, how many steps after its end, the day, the value the model's change is added to, and where its row is. */
 export interface Future { series: string; k: number; day: number; base: number; model: number; row: number; /** A column known in advance has no value for this day. */ blind: boolean }
 
@@ -562,7 +611,7 @@ export function futureRows(t: Table, schema: Schema): FutureRows {
   for (const name of [spec.date, target, ...(spec.series !== null ? [spec.series] : []), ...spec.carried, ...known]) column(t, name);
   const raw = readSeries(t, target, spec);
   if (raw.series.length === 0) throw new DataError(`No row has both a date in "${spec.date}" and a number in "${target}".`);
-  const grid = spec.grid ? onGrid(raw.series, spec.step) : null;
+  const grid = spec.grid ? onGrid(raw.series, spec.step, spec.fill === 'zero') : null;
   const series = grid ? grid.series : raw.series;
   const cols: Columns = { carried: spec.carried.map((name) => column(t, name)), known: known.map((name) => column(t, name)) };
   const steps = stepsOf(spec);

@@ -1,3 +1,4 @@
+import { HOLIDAY_COUNTRIES } from '../data/holidays';
 import type { FeatureSpec, Schema, Seen } from '../data/encode';
 import type { ForecastSpec, StepModel } from '../data/forecast';
 import type { DateOrder, Reading } from '../data/reading';
@@ -24,7 +25,11 @@ export interface ModelFile {
   blend?: BlendPart;
 }
 
-export interface BlendPart { engine: EngineName; engineVersion: string; nativeModel: string; params: Params; rounds: number; weight: number }
+export interface BlendPart {
+  engine: EngineName; engineVersion: string; nativeModel: string; params: Params; rounds: number; weight: number;
+  /** Several categories or labels: the main model's share for each one; `weight` is then their average. */
+  weights?: number[];
+}
 
 export class ModelFileError extends Error {
   constructor(message: string) {
@@ -110,6 +115,7 @@ function parseSchema(v: unknown): Schema {
     ...(labelSource ? { labelSource } : {}),
     ...(v.forecast !== undefined ? { forecast: parseForecast(v.forecast, task) } : {}),
     ...(v.calibration !== undefined ? { calibration: parseCalibration(v.calibration, task) } : {}),
+    ...(v.calibrations !== undefined ? { calibrations: parseCalibrations(v.calibrations, task, v.classLabels.length) } : {}),
     ...(v.monotone !== undefined ? { monotone: parseMonotone(v.monotone, features) } : {}),
   };
 }
@@ -117,6 +123,16 @@ function parseSchema(v: unknown): Schema {
 function parseCalibration(v: unknown, task: Task): Calibration {
   if (task !== 'binary' || !isObj(v) || !isNum(v.a) || !isNum(v.b) || v.a <= 0) throw bad('the correction of its chances is not valid.');
   return { a: v.a, b: v.b };
+}
+
+function parseCalibrations(v: unknown, task: Task, n: number): (Calibration | null)[] {
+  const wrong = () => bad('the correction of its chances is not valid.');
+  if ((task !== 'multiclass' && task !== 'multilabel') || !Array.isArray(v) || v.length !== n) throw wrong();
+  return v.map((x: unknown) => {
+    if (x === null) return null;
+    if (!isObj(x) || !isNum(x.a) || !isNum(x.b) || x.a <= 0) throw wrong();
+    return { a: x.a, b: x.b };
+  });
 }
 
 function parseMonotone(v: unknown, features: FeatureSpec[]): Record<string, 1 | -1> {
@@ -164,6 +180,8 @@ function parseForecast(v: unknown, task: Task): ForecastSpec {
     date: v.date, series: v.series, horizon: v.horizon, order: v.order as DateOrder,
     step: step.unit === 'weekday' ? { unit: 'weekday', n: 1 } : step.unit === 'month' && step.dom !== undefined ? { unit: 'month', n: step.n, dom: step.dom as number } : { unit: step.unit, n: step.n },
     ...(v.relative === true ? { relative: true } : {}),
+    ...(v.fill === 'zero' ? { fill: 'zero' as const } : {}),
+    ...(isStr(v.holidays) && HOLIDAY_COUNTRIES[v.holidays] !== undefined ? { holidays: v.holidays } : {}),
     offsets: [...(v.offsets as number[])], windows: [...(v.windows as number[])], carried: [...(v.carried as string[])], calendar: [...(v.calendar as string[])],
     ...(band ? { band } : {}),
     ...(bands ? { bands } : {}),
@@ -255,7 +273,8 @@ export function parseModelFile(text: string): ModelFile {
     if (!isObj(b) || (b.engine !== 'xgboost' && b.engine !== 'lightgbm') || !isStr(b.engineVersion) || !isStr(b.nativeModel) || b.nativeModel === '') throw bad('the second model of the mix is missing.');
     if (!isObj(b.params) || !Object.values(b.params).every(isNum) || !isNum(b.rounds) || !isNum(b.weight) || b.weight <= 0 || b.weight >= 1) throw bad('the second model of the mix is not valid.');
     if (many) listOf(b.nativeModel, many.n, many.what);
-    blend = { engine: b.engine, engineVersion: b.engineVersion, nativeModel: b.nativeModel, params: { ...(b.params as Params) }, rounds: b.rounds, weight: b.weight };
+    if (b.weights !== undefined && (!Array.isArray(b.weights) || b.weights.length !== schema.classLabels.length || !b.weights.every((w) => isNum(w) && w >= 0 && w <= 1))) throw bad('the second model of the mix is not valid.');
+    blend = { engine: b.engine, engineVersion: b.engineVersion, nativeModel: b.nativeModel, params: { ...(b.params as Params) }, rounds: b.rounds, weight: b.weight, ...(b.weights !== undefined ? { weights: [...(b.weights as number[])] } : {}) };
   }
   return {
     format: 'fasttree-model',
@@ -342,7 +361,8 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
     );
   }
   if (f?.known && f.known.length > 0) lines.push(`"X, known ahead": a column as it is on the forecast date itself (${f.known.join(', ')}).`);
-  if (f?.grid) lines.push('Steps follow the calendar: a missing date counts as a step and takes the value before it.');
+  if (f?.grid) lines.push(f.fill === 'zero' ? 'Steps follow the calendar: a missing date counts as a step with the value 0.' : 'Steps follow the calendar: a missing date counts as a step and takes the value before it.');
+  if (f?.holidays) lines.push(`"public holiday": 1 when the forecast date is a public holiday in ${HOLIDAY_COUNTRIES[f.holidays] ?? f.holidays} (or the day off given for one), else 0. "days to the next public holiday": 0 on one, at most 30.`);
   if (stepped) {
     lines.push(
       '', `This file is a JSON list of ${stepped.length} models as text, one per look-ahead, in this order: ${stepped.map((x) => x.horizon).join(', ')} steps.`,
@@ -352,6 +372,12 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
   const cal = m.schema.calibration;
   if (cal) {
     lines.push('', `fasttree corrects the model's probability p so that it matches how often the answer is true: 1 / (1 + exp(-(${cal.a} * ln(p / (1 - p)) + ${cal.b}))). The cut-off applies to the corrected value.`);
+  }
+  const cals = m.schema.calibrations;
+  if (cals) {
+    lines.push(
+      '', `fasttree corrects each ${m.schema.task === 'multilabel' ? 'label' : 'class'}'s probability p as 1 / (1 + exp(-(a * ln(p / (1 - p)) + b)))${m.schema.task === 'multiclass' ? ', then divides each row by its sum so that it adds up to 1 again' : ''}. In the order of the ${m.schema.task === 'multilabel' ? 'labels' : 'classes'} above, (a, b): ${cals.map((c) => (c ? `(${c.a}, ${c.b})` : 'none')).join(', ')}.`,
+    );
   }
   if (m.schema.balanced) {
     lines.push('', cal
@@ -366,6 +392,9 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
       '', `This is a mix of two models. The file is JSON: {"models": [{"engine", "weight", "model"}, ...]}. Give each model the same columns and add up weight x output: ${m.blend.weight} x ${names[m.engine]} + ${Number((1 - m.blend.weight).toPrecision(6))} x ${names[m.blend.engine]}.`,
       'Everything above (lists of models, the correction, the cut-off) applies to the mixed output.',
     );
+    if (m.blend.weights) {
+      lines.push(`Here each ${m.schema.task === 'multilabel' ? 'label' : 'class'} has a weight of its own for ${names[m.engine]} (the other model gets the rest), in their order above: ${m.blend.weights.join(', ')}.${m.schema.task === 'multiclass' ? ' Divide each row by its sum afterwards.' : ''}`);
+    }
     const text = JSON.stringify({ models: [{ engine: m.engine, weight: m.blend.weight, model: m.nativeModel }, { engine: m.blend.engine, weight: 1 - m.blend.weight, model: m.blend.nativeModel }] });
     return { filename, text, note: lines.join('\n') };
   }

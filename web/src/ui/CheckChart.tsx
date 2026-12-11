@@ -1,6 +1,7 @@
 // The model's answers next to the true ones, on rows it had not seen.
-import { useState } from 'preact/hooks';
-import { CUT_STEPS, tableAt, type CutCurve, type HoldoutCheck } from '../tuner/metrics';
+import { useContext, useState } from 'preact/hooks';
+import { WhereContext } from './where';
+import { cutIndex, cutPoints, cutText, tableAt, type CutCurve, type HoldoutCheck } from '../tuner/metrics';
 import { Profit, Reliability, ScorecardTable } from './Finance';
 import { BacktestChart } from './ForecastChart';
 import { plainNumber } from './state';
@@ -10,6 +11,7 @@ const PAD = { left: 68, right: 12, top: 12, bottom: 40 };
 
 /** Number answers: every dot is a row; the closer to the line, the better the guess. */
 function Points({ check, target }: { check: Extract<HoldoutCheck, { kind: 'points' }>; target: string }) {
+  const where = useContext(WhereContext);
   const n = check.actual.length;
   if (n === 0) return null;
   let lo = Infinity;
@@ -25,7 +27,7 @@ function Points({ check, target }: { check: Extract<HoldoutCheck, { kind: 'point
   const y = (v: number) => PAD.top + h - ((v - lo) / (hi - lo)) * h;
   const ticks = [lo, (lo + hi) / 2, hi];
   return (
-    <figure class="check" data-testid="check-chart">
+    <figure class="check" data-testid={`${where.prefix}check-chart`}>
       <svg viewBox={`0 0 ${SIZE} ${SIZE}`} role="img" aria-label={`Predicted against actual ${target} for ${n} rows the model had not seen. Dots near the diagonal line were predicted well.`}>
         {ticks.map((t) => (
           <g key={t}>
@@ -192,6 +194,8 @@ function Cutoff({ cut, labels, threshold, balanced, corrected, onThreshold }: { 
   // While dragging only the numbers here follow; the model is told once the slider is let go.
   const [dragged, setDragged] = useState<number | null>(null);
   const saved = threshold;
+  const points = cutPoints(cut);
+  const snap = (percent: number): number => points[cutIndex(points, percent / 100)]!;
   threshold = dragged ?? saved;
   const t = tableAt(cut, threshold);
   const caught = t[1]![1]!;
@@ -200,20 +204,21 @@ function Cutoff({ cut, labels, threshold, balanced, corrected, onThreshold }: { 
   return (
     <div class="cutoff" data-testid="cutoff">
       <label for="cutoff-slider">
-        Answer “{yes}” when its chance is at least <strong>{Math.round(threshold * 100)}%</strong>
+        Answer “{yes}” when its chance is at least <strong>{cutText(threshold)}</strong>
       </label>
       <input
         id="cutoff-slider"
         type="range"
-        min={1}
-        max={CUT_STEPS}
-        step={1}
+        min={points[0]! * 100}
+        max={points[points.length - 1]! * 100}
+        step={0.1}
         data-testid="cutoff-slider"
-        value={Math.round(threshold * 100)}
-        onInput={(e) => setDragged(Number(e.currentTarget.value) / 100)}
+        aria-valuetext={cutText(threshold)}
+        value={Number((threshold * 100).toFixed(1))}
+        onInput={(e) => setDragged(snap(Number(e.currentTarget.value)))}
         onChange={(e) => {
           setDragged(null);
-          onThreshold(Number(e.currentTarget.value) / 100);
+          onThreshold(snap(Number(e.currentTarget.value)));
         }}
       />
       <p data-testid="cutoff-summary">
@@ -239,16 +244,17 @@ function Cutoff({ cut, labels, threshold, balanced, corrected, onThreshold }: { 
 function Table({ check, labels, threshold, balanced, corrected, onThreshold }: {
   check: Extract<HoldoutCheck, { kind: 'table' }>; labels: string[]; threshold: number; balanced: boolean; corrected: boolean; onThreshold?: (v: number) => void;
 }) {
+  const where = useContext(WhereContext);
   const yes = labels[1] ?? 'the second answer';
   const counts = check.cut ? tableAt(check.cut, threshold) : check.counts;
   const rows = answerRows(counts, labels).filter((r) => r.total > 0).sort((a, b) => b.total - a.total);
   const shown = rows.slice(0, 12);
   return (
-    <div class="check" data-testid="check-chart">
+    <div class="check" data-testid={`${where.prefix}check-chart`}>
       {check.cut && onThreshold && <Cutoff cut={check.cut} labels={labels} threshold={threshold} balanced={balanced} corrected={corrected} onThreshold={onThreshold} />}
       <Scores rows={shown} what="Answer" testid="class-scores" />
       <p class="hint">
-        Rows the model had not seen. “Found”: of the rows with this answer, how many it got. “Right when it says so”:
+        {where.counted} “Found”: of the rows with this answer, how many it got. “Right when it says so”:
         of the times it gave this answer, how many were true.
         {rows.length > shown.length ? ` The ${shown.length} most common answers are shown.` : ''}
       </p>
@@ -262,12 +268,13 @@ function Table({ check, labels, threshold, balanced, corrected, onThreshold }: {
 
 /** Several labels: each label is its own yes/no question. */
 function Labels({ check, labels }: { check: Extract<HoldoutCheck, { kind: 'labels' }>; labels: string[] }) {
+  const where = useContext(WhereContext);
   const rows = check.tables.map((t, k) => answerRows(t, ['', labels[k] ?? String(k)])[1]!).sort((a, b) => b.total - a.total);
   return (
-    <div class="check" data-testid="check-chart">
+    <div class="check" data-testid={`${where.prefix}check-chart`}>
       <Scores rows={rows} what="Label" testid="label-scores" />
       <p class="hint">
-        Rows the model had not seen. “Found”: of the rows that have the label, how many it gave it to. “Right when it
+        {where.counted} “Found”: of the rows that have the label, how many it gave it to. “Right when it
         says so”: of the rows it gave the label to, how many really have it.
       </p>
     </div>

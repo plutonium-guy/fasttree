@@ -10,7 +10,7 @@ import type { DataWarning } from '../data/warnings';
 import type { Condition, Joiner } from '../filter/conditions';
 import type { ModelFile } from '../model/modelFile';
 import type { OneAnswer, PredictionResult } from '../model/predict';
-import { tableAt } from '../tuner/metrics';
+import { snapCut, tableAt } from '../tuner/metrics';
 import { BUDGETS, type Effort } from '../tuner/tune';
 import type { EngineName, Task } from '../types';
 import type { FeatureChoice, Request, Response, TrainedResult } from '../worker/protocol';
@@ -43,7 +43,9 @@ export type UiEvent =
   /** A number column the model must follow in one direction: 1 never lowers, -1 never raises, 0 free. */
   | { type: 'ruleChosen'; name: string; rule: 0 | 1 | -1 }
   /** Compare the model's answers between the groups this column makes of the rows set aside. */
-  | { type: 'groupsAsked'; column: string }
+  | { type: 'groupsAsked'; column: string; on?: 'file' }
+  /** Which rows to set aside for the final check: random ones (null) or the latest by a date column. */
+  | { type: 'testByChosen'; column: string | null }
   /** Forecasting: switch it on or off, or change one of its choices. */
   | { type: 'forecastChanged'; change: Partial<ForecastSetup> }
   /** Forecast what follows the data on screen. */
@@ -68,7 +70,11 @@ export type FeatureKind = FeatureChoice['kind'];
 /** The forecasting choices as the person left them; `date` null means the first date column. */
 export interface ForecastSetup { on: boolean; date: string | null; series: string | null; horizon: number;
   /** Columns whose future values will be known when forecasting. Absent in sessions kept by an older version. */
-  known?: string[] }
+  known?: string[];
+  /** A missing date counts as 0. */
+  zero?: boolean;
+  /** A country whose public holidays the model is told of; '' or absent: none. */
+  holidays?: string }
 
 /** The row filter in use, kept so the filter box reopens as the person left it. */
 export interface AppliedFilter {
@@ -115,6 +121,7 @@ export interface SavedSession {
   also?: string[];
   forecast?: ForecastSetup;
   rules?: Record<string, 1 | -1>;
+  testBy?: string | null;
   results: TrainedResult[];
   models: ModelFile[];
   resultTask: Task | null;
@@ -175,6 +182,10 @@ export interface AppState {
   forecast: ForecastSetup;
   /** Directions number columns must keep to in the next training. */
   rules: Record<string, 1 | -1>;
+  /** Set aside the latest rows by this date column; null: random rows. */
+  testBy: string | null;
+  /** Groups of the last predicted file that held the answers. */
+  fileGroups: { column: string | null; asked: number; waiting: boolean; summary: GroupSummary | null };
   /** The comparison of groups of the rows set aside; `ready` while the worker still holds those rows' answers. */
   groups: { ready: boolean; column: string | null; asked: number; waiting: boolean; summary: GroupSummary | null };
   training: Training | null;
@@ -222,6 +233,8 @@ export const initialState: AppState = {
   also: [],
   forecast: { on: false, date: null, series: null, horizon: 7, known: [] },
   rules: {},
+  testBy: null,
+  fileGroups: { column: null, asked: 0, waiting: false, summary: null },
   groups: { ready: false, column: null, asked: 0, waiting: false, summary: null },
   training: null,
   results: [],
@@ -310,7 +323,10 @@ export function forecastChoice(s: AppState): ForecastChoice | null {
   const date = s.forecast.date !== null && dates.includes(s.forecast.date) ? s.forecast.date : dates[0]!;
   const series = s.forecast.series !== null && seriesOptions(s).includes(s.forecast.series) ? s.forecast.series : null;
   const known = knownOptions(s, date, series).filter((name) => (s.forecast.known ?? []).includes(name));
-  return { date, series, horizon: s.forecast.horizon, ...(known.length > 0 ? { known } : {}) };
+  return {
+    date, series, horizon: s.forecast.horizon, ...(known.length > 0 ? { known } : {}),
+    ...(s.forecast.zero ? { fill: 'zero' as const } : {}), ...(s.forecast.holidays ? { holidays: s.forecast.holidays } : {}),
+  };
 }
 
 /** Ticked columns that could be known in advance: not the date, its parts, or the series. */
@@ -319,6 +335,12 @@ export function knownOptions(s: AppState, date: string, series: string | null): 
   return s.csv.columns
     .filter((c) => c.name !== s.target && c.name !== date && c.name !== series && c.derivedFrom !== date && s.checked[c.name] === true)
     .map((c) => c.name);
+}
+
+/** The date column the latest rows are set aside by, when that is chosen and possible; else null. */
+export function testByChosen(s: AppState): string | null {
+  if (s.testBy === null || forecastChoice(s) !== null || trainingTask(s) === 'multilabel' || s.testBy === s.target) return null;
+  return dateColumns(s).includes(s.testBy) ? s.testBy : null;
 }
 
 /** Directions can be asked for: a number or two answers, not a forecast (its columns are made from the history). */
@@ -569,10 +591,12 @@ function onResponse(s: AppState, r: Response): AppState {
         one: { ...s.one, waiting: false, answer: null },
       };
     case 'predicted':
-      return { ...s, busy: null, prediction: r.result };
+      // A new file: what was compared on the last one is gone.
+      return { ...s, busy: null, prediction: r.result, fileGroups: { ...initialState.fileGroups, asked: s.fileGroups.asked + 1 } };
     case 'described':
       return r.id === s.look.asked ? { ...s, look: { ...s.look, summary: r.summary } } : s;
     case 'compared':
+      if (r.on === 'file') return r.id === s.fileGroups.asked ? { ...s, fileGroups: { ...s.fileGroups, waiting: false, summary: r.summary } } : s;
       return r.id === s.groups.asked ? { ...s, groups: { ...s.groups, waiting: false, summary: r.summary } } : s;
     case 'predictedOne':
       // Only the answer to the latest question counts.
@@ -583,7 +607,7 @@ function onResponse(s: AppState, r: Response): AppState {
         const error = RELOAD.test(r.message) ? r.message : `${r.message} Everything was cleared, so please load your CSV file again.`;
         return { ...initialState, effort: s.effort, versions: s.versions, error };
       }
-      if (r.aside) return { ...s, one: { ...s.one, waiting: false }, groups: { ...s.groups, waiting: false }, error: r.message };
+      if (r.aside) return { ...s, one: { ...s.one, waiting: false }, groups: { ...s.groups, waiting: false }, fileGroups: { ...s.fileGroups, waiting: false }, error: r.message };
       return {
         ...s,
         busy: null,
@@ -715,7 +739,15 @@ function onUi(state: AppState, e: UiEvent): AppState {
       const { [e.name]: _was, ...rest } = s.rules;
       return { ...s, rules: e.rule === 0 ? rest : { ...rest, [e.name]: e.rule } };
     }
+    case 'testByChosen':
+      if (s.training !== null) return s;
+      return { ...s, testBy: e.column };
     case 'groupsAsked': {
+      if (e.on === 'file') {
+        if (s.busy !== null || s.training !== null || !s.prediction?.checked?.columns.includes(e.column)) return s;
+        const asked = s.fileGroups.asked + 1;
+        return { ...s, fileGroups: { column: e.column, asked, waiting: true, summary: null }, outbox: [{ type: 'compare', column: e.column, modelIndex: 0, id: asked, on: 'file' }] };
+      }
       // The worker answers one job at a time and refuses during training.
       if (s.busy !== null || s.training !== null || !s.groups.ready || !s.csv || !s.csv.headers.includes(e.column)) return s;
       const asked = s.groups.asked + 1;
@@ -740,7 +772,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
       // The worker holds the models too, and takes no other request while it trains.
       if (s.busy !== null || s.training !== null || s.resultTask !== 'binary' || s.models.length === 0) return s;
       if (!(e.value > 0 && e.value < 1)) return s;
-      const value = Math.round(e.value * 100) / 100;
+      const value = snapCut(e.value);
       const models = s.models.map((m) => {
         const { threshold: _old, ...schema } = m.schema;
         return { ...m, schema: value === 0.5 ? schema : { ...schema, threshold: value } };
@@ -788,6 +820,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
           ...(also.length > 0 ? { labelColumns: [s.target, ...also] } : {}),
           ...(forecast ? { forecast } : {}),
           ...(Object.keys(rules).length > 0 ? { monotone: rules } : {}),
+          ...(testByChosen(s) !== null ? { testBy: testByChosen(s)! } : {}),
         }],
       };
     }
@@ -842,6 +875,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         balance: v.balance === true,
         forecast: v.forecast ?? initialState.forecast,
         rules: v.rules ?? {},
+        testBy: typeof v.testBy === 'string' ? v.testBy : null,
         results: v.results,
         models: v.models,
         resultTask: v.resultTask,
@@ -951,7 +985,7 @@ export function sessionToSave(s: AppState): SavedSession | null {
   if (!s.csv || !s.source || !s.current || s.fileName === null || s.busy !== null || s.training !== null) return null;
   return {
     fileName: s.fileName, source: s.source, current: s.current, filter: s.filter, reading: s.csv.reading,
-    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort, balance: s.balance, also: s.also, forecast: s.forecast, rules: s.rules,
+    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort, balance: s.balance, also: s.also, forecast: s.forecast, testBy: s.testBy, rules: s.rules,
     results: s.results, models: s.models, resultTask: s.resultTask, droppedRows: s.droppedRows, trainedOn: s.trainedOn,
   };
 }
@@ -970,6 +1004,9 @@ export function checkedOnSentence(s: AppState): string | null {
   if (!r || !c) return null;
   const rows = `${c.rows.toLocaleString('en-US')} ${c.rows === 1 ? 'row' : 'rows'}`;
   if (r.check?.kind === 'backtest') return null;
+  if (c.kind === 'test' && c.latest) {
+    return `Measured on the ${rows} with the latest dates in “${c.latest.column}” (from ${c.latest.from} on), set aside before anything was tried: a time the model had not seen. The model you keep has since learned from every row.`;
+  }
   if (c.kind === 'test') {
     return `Measured on ${rows} that were set aside before anything was tried and used only once, for this. The model you keep has since learned from every row.`;
   }

@@ -7,8 +7,52 @@ import { stepWords } from '../data/forecast';
 import { NextChart } from './ForecastChart';
 import { TryOne } from './TryOne';
 import { downloadText } from './download';
-import { activeSchema, canPredict, canUseTrainedModel, leaderboard, resultsAreStale, type AppState } from './state';
+import type { Schema } from '../data/encode';
+import { labelNames } from '../model/labels';
+import type { PredictionResult } from '../model/predict';
+import { tableAt } from '../tuner/metrics';
+import { CheckChart } from './CheckChart';
+import { IN_FILE, WhereContext } from './where';
+import { Groups } from './Groups';
+import { activeSchema, canPredict, canUseTrainedModel, formatNumber, leaderboard, plainNumber, resultsAreStale, type AppState } from './state';
 import { DropZone, FilePicker } from './UploadStep';
+
+/** The predicted file held the true answers too: how the model did on it. */
+function FileCheck({ state, dispatch, checked, schema }: { state: AppState; dispatch: Dispatch; checked: NonNullable<PredictionResult['checked']>; schema: Schema }) {
+  const rows = checked.rows.toLocaleString('en-US');
+  const sc = checked.scores;
+  const c = checked.check;
+  const threshold = schema.threshold ?? 0.5;
+  let how: string;
+  if (schema.task === 'regression') {
+    how = `its guess was off by about ${plainNumber(sc.mae ?? NaN)} on average${sc.r2 !== undefined ? ` (R² ${formatNumber(sc.r2)})` : ''}`;
+  } else if (c.kind === 'table' && c.cut && c.cut.pos + c.cut.neg > 0) {
+    const t = tableAt(c.cut, threshold);
+    how = `it was right ${(((t[0]![0]! + t[1]![1]!) / (c.cut.pos + c.cut.neg)) * 100).toFixed(1)}% of the time${sc.auc !== undefined ? ` (AUC ${formatNumber(sc.auc)})` : ''}`;
+  } else {
+    how = `it was right ${((sc.accuracy ?? 0) * 100).toFixed(1)}% of the time`;
+  }
+  return (
+    <div class="file-check" data-testid="file-check">
+      <p class="understood" data-testid="file-check-summary">
+        This file also holds “{checked.target}”. On its {rows} rows with an answer, {how}.
+      </p>
+      <p class="hint">
+        Rows the model has never seen are the fairest test there is. If the file overlaps with the rows it was trained
+        on, this flatters it.
+      </p>
+      <details class="fold">
+        <summary data-testid="file-check-toggle">See its answers against the true ones</summary>
+        <div class="fold-body">
+          <WhereContext.Provider value={IN_FILE}>
+            <CheckChart check={c} target={checked.target} labels={labelNames(schema)} threshold={threshold} balanced={schema.balanced === true} corrected={schema.calibration !== undefined} />
+          </WhereContext.Provider>
+        </div>
+      </details>
+      <Groups state={state} dispatch={dispatch} on="file" />
+    </div>
+  );
+}
 
 /** Shown once there is a model to predict with: the one just trained, or one loaded from a file. */
 export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
@@ -111,7 +155,7 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                   <p class="warning" data-testid="forecast-warning">
                     {p.forecast.dropped > 0 && `${p.forecast.dropped.toLocaleString('en-US')} ${p.forecast.dropped === 1 ? 'row' : 'rows'} of the history had no readable date or value and ${p.forecast.dropped === 1 ? 'was' : 'were'} left out. `}
                     {p.forecast.gaps > 0 && `${p.forecast.gaps.toLocaleString('en-US')} ${p.forecast.gaps === 1 ? 'date is' : 'dates are'} missing inside the history; steps are counted in rows, so the dates of this forecast may be off by that much. `}
-                    {p.forecast.filled > 0 && `${p.forecast.filled.toLocaleString('en-US')} missing ${p.forecast.filled === 1 ? 'date was' : 'dates were'} filled with the value before ${p.forecast.filled === 1 ? 'it' : 'them'}. `}
+                    {p.forecast.filled > 0 && `${p.forecast.filled.toLocaleString('en-US')} missing ${p.forecast.filled === 1 ? 'date was' : 'dates were'} ${p.forecast.zero ? 'counted as 0' : `filled with the value before ${p.forecast.filled === 1 ? 'it' : 'them'}`}. `}
                     {p.forecast.blind > 0 && `${p.forecast.blind.toLocaleString('en-US')} of the forecast ${p.forecast.blind === 1 ? 'dates has' : 'dates have'} no value for ${p.forecast.known.map((c) => `“${c}”`).join(', ')}, which the model takes as known in advance: add rows for those dates after the end of the history, with “${p.forecast.target}” left empty. `}
                     {p.forecast.short > 0 && `${p.forecast.short === 1 ? 'A history is' : `${p.forecast.short} histories are`} shorter than what the model looks back over, so part of what it learned from is empty here.`}
                   </p>
@@ -191,6 +235,7 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                 missing.
               </p>
             )}
+            {p.checked && schema && <FileCheck state={state} dispatch={dispatch} checked={p.checked} schema={schema} />}
             <button type="button" class="primary" data-testid="download-predictions" onClick={() => downloadText(p.forecast ? 'forecast.csv' : 'predictions.csv', p.csv, 'text/csv')}>
               {p.forecast ? 'Download the forecast' : 'Download the predictions'}
             </button>

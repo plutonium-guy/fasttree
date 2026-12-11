@@ -53,7 +53,8 @@ test('a yes/no model is checked on rows set aside, priced, compared across group
   await byId(page, 'profit-alarm').fill('50');
   await expect(byId(page, 'profit-summary')).toContainText('Most at a cut-off of');
   const use = byId(page, 'profit-use');
-  const wanted = Number((await use.innerText()).match(/(\d+)%/)![1]);
+  // Whole percents, or tenths of a percent at the ends of the scale.
+  const wanted = Number((await use.innerText()).match(/(\d+(?:\.\d)?)%/)![1]);
   expect(wanted).toBeLessThan(30);
   await use.click();
   await expect(byId(page, 'cutoff-slider')).toHaveValue(String(wanted));

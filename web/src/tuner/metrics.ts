@@ -4,9 +4,11 @@ export interface Scores { tuning: number; mae?: number; r2?: number; accuracy?: 
 
 /**
  * For a two-answer model, what each cut-off would have given on rows it did not train on.
- * Entry i is for the cut-off (i + 1) / 100: the second answer is given from that chance on.
+ * Entry i is for the cut-off `at[i]`: the second answer is given from that chance on. Without
+ * `at` (results of an older version) entry i is for (i + 1) / 100.
  */
 export interface CutCurve {
+  at?: number[];
   /** Rows whose true answer is the second one, and the first one. */
   pos: number;
   neg: number;
@@ -15,6 +17,29 @@ export interface CutCurve {
   fp: number[];
 }
 export const CUT_STEPS = 99;
+/** Whole percents, and tenths of a percent below 1% and above 99% for answers that are very rare. */
+export const CUT_POINTS: number[] = [
+  ...Array.from({ length: 9 }, (_, i) => (i + 1) / 1000),
+  ...Array.from({ length: CUT_STEPS }, (_, i) => (i + 1) / 100),
+  ...Array.from({ length: 9 }, (_, i) => (991 + i) / 1000),
+];
+const HUNDREDTHS: number[] = Array.from({ length: CUT_STEPS }, (_, i) => (i + 1) / 100);
+
+/** The cut-offs a curve holds numbers for. */
+export const cutPoints = (cut?: CutCurve): number[] => cut?.at ?? (cut ? HUNDREDTHS : CUT_POINTS);
+
+/** The entry of the curve nearest to a cut-off. */
+export function cutIndex(points: number[], threshold: number): number {
+  let best = 0;
+  for (let i = 1; i < points.length; i++) if (Math.abs(points[i]! - threshold) < Math.abs(points[best]! - threshold) - 1e-12) best = i;
+  return best;
+}
+
+/** A cut-off as the page keeps it: one of `CUT_POINTS`. */
+export const snapCut = (v: number): number => CUT_POINTS[cutIndex(CUT_POINTS, v)]!;
+
+/** A cut-off in words: whole percents, with a decimal only near the ends. */
+export const cutText = (v: number): string => `${Number((v * 100).toFixed(1))}%`;
 
 /**
  * The model's answers next to the true ones, on rows it did not train on. Numbers: a sample of
@@ -39,6 +64,8 @@ export type HoldoutCheck =
       rows?: number; gaps?: number;
       /** Dates that were missing and filled with the value before them. */
       filled?: number;
+      /** They were counted as 0 instead. */
+      zero?: boolean;
       /** The held-back part cut into consecutive periods, each forecast by a model that had learned only from the dates before it. */
       periods?: { from: string; to: string; rows: number; mae: number; naiveMae: number }[];
       /** How far off it is per number of steps ahead, for the look-aheads that have a model of their own. */
@@ -62,36 +89,43 @@ export interface CheckSet { y: Float32Array; pred: Float64Array; /** Several lab
 
 /** The two-by-two table a cut-off gives: `[actual][predicted]`. */
 export function tableAt(cut: CutCurve, threshold: number): number[][] {
-  const i = Math.min(CUT_STEPS - 1, Math.max(0, Math.round(threshold * 100) - 1));
+  const i = cutIndex(cutPoints(cut), threshold);
   const tp = cut.tp[i] ?? 0;
   const fp = cut.fp[i] ?? 0;
   return [[cut.neg - fp, fp], [cut.pos - tp, tp]];
 }
 
-function cutCurve(sets: CheckSet[]): CutCurve {
-  // Rows per whole-percent chance, then summed from the top down.
-  const posAt = new Array<number>(CUT_STEPS + 2).fill(0);
-  const negAt = new Array<number>(CUT_STEPS + 2).fill(0);
+export function cutCurve(sets: CheckSet[]): CutCurve {
+  const at = CUT_POINTS;
+  // Rows by how many cut-offs they pass, then summed from the top down.
+  const posAt = new Array<number>(at.length + 1).fill(0);
+  const negAt = new Array<number>(at.length + 1).fill(0);
   let pos = 0;
   let neg = 0;
   for (const s of sets) {
     for (let r = 0; r < s.y.length; r++) {
-      // The highest cut-off (in hundredths) this row still passes.
-      const step = Math.min(CUT_STEPS + 1, Math.max(0, Math.floor(s.pred[r]! * 100 + 1e-9)));
-      if (s.y[r] === 1) { pos++; posAt[step]!++; } else { neg++; negAt[step]!++; }
+      const p = s.pred[r]! + 1e-9;
+      let lo = 0;
+      let hi = at.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (at[mid]! <= p) lo = mid + 1;
+        else hi = mid;
+      }
+      if (s.y[r] === 1) { pos++; posAt[lo]!++; } else { neg++; negAt[lo]!++; }
     }
   }
-  const tp = new Array<number>(CUT_STEPS).fill(0);
-  const fp = new Array<number>(CUT_STEPS).fill(0);
-  let t = posAt[CUT_STEPS + 1]!;
-  let f = negAt[CUT_STEPS + 1]!;
-  for (let i = CUT_STEPS; i >= 1; i--) {
+  const tp = new Array<number>(at.length).fill(0);
+  const fp = new Array<number>(at.length).fill(0);
+  let t = 0;
+  let f = 0;
+  for (let i = at.length; i >= 1; i--) {
     t += posAt[i]!;
     f += negAt[i]!;
     tp[i - 1] = t;
     fp[i - 1] = f;
   }
-  return { pos, neg, tp, fp };
+  return { at: [...at], pos, neg, tp, fp };
 }
 
 function twoByTwo(sets: CheckSet[]): number[][] {
@@ -237,6 +271,30 @@ const logit = (p: number): number => {
   const q = Math.min(1 - 1e-6, Math.max(1e-6, p));
   return Math.log(q / (1 - q));
 };
+
+/** One correction for two answers; one per category or label otherwise (null where none could be fitted). */
+export type Correction = Calibration | (Calibration | null)[];
+
+/**
+ * A model's own answers with its correction applied. Several categories: each category's chance
+ * is corrected on its own and the row is made to add up to 1 again.
+ */
+export function correct(raw: Float64Array, task: Task, numOutputs: number, c: Correction | undefined | null): Float64Array {
+  if (!c || task === 'regression') return raw;
+  if (!Array.isArray(c)) return task === 'binary' ? raw.map((p) => calibrate(p, c)) : raw;
+  if (c.length !== numOutputs || numOutputs < 1) return raw;
+  const out = new Float64Array(raw.length);
+  for (let r = 0; r < raw.length / numOutputs; r++) {
+    let sum = 0;
+    for (let k = 0; k < numOutputs; k++) {
+      const v = calibrate(raw[r * numOutputs + k]!, c[k]);
+      out[r * numOutputs + k] = v;
+      sum += v;
+    }
+    if (task === 'multiclass' && sum > 0) for (let k = 0; k < numOutputs; k++) out[r * numOutputs + k]! /= sum;
+  }
+  return out;
+}
 
 export function calibrate(p: number, c: Calibration | undefined | null): number {
   if (!c) return p;

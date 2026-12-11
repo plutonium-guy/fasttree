@@ -157,6 +157,7 @@ function checkOf(steps: StepData[], changes: Float64Array[], c: ForecastContext)
       rows: last.moments.length,
       gaps: history.gaps,
       filled: history.filled,
+      ...(history.spec.fill === 'zero' ? { zero: true } : {}),
       periods,
       steps: steps.map((s, i) => ({ ahead: s.horizon, rows: s.moments.length, mae: described[i]!.mae, naiveMae: described[i]!.naive })),
     },

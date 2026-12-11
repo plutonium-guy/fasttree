@@ -2,6 +2,7 @@
 // what it was trained on, how, how good it is and on which rows that was measured, and what it
 // must not be used for. Built from what the page already holds; nothing is computed here.
 import { stepWords, stepsOf } from '../data/forecast';
+import { HOLIDAY_COUNTRIES } from '../data/holidays';
 import { labelNames } from '../model/labels';
 import { SPACES } from '../tuner/spaces';
 import { tableAt } from '../tuner/metrics';
@@ -58,7 +59,7 @@ export function buildReport(s: AppState): string {
   if (s.droppedRows > 0) rows.push(['Rows left out', `${whole(s.droppedRows)} (${forecast ? 'no date or value, or too early in a history to look back from' : 'nothing readable in the column to predict'})`]);
   rows.push(['Predicts', `“${schema.target}”: ${forecast ? `a number over time, up to ${stepWords(forecast.step, forecast.horizon)} ahead` : TASKS[task]}`]);
   if (task !== 'regression') rows.push([task === 'multilabel' ? 'Labels' : 'Answers', labels.join(', ')]);
-  if (r.checkedOn) rows.push(['Measured on', r.checkedOn.kind === 'test' ? `${whole(r.checkedOn.rows)} rows ${forecast ? 'at the end of the history, held back' : 'set aside before the search'}` : `${whole(r.checkedOn.rows)} validation rows (no part set aside: too few rows)`]);
+  if (r.checkedOn) rows.push(['Measured on', r.checkedOn.kind === 'test' ? `${whole(r.checkedOn.rows)} rows ${forecast ? 'at the end of the history, held back' : r.checkedOn.latest ? `with the latest dates in “${r.checkedOn.latest.column}” (from ${r.checkedOn.latest.from} on), set aside before the search` : 'set aside before the search'}` : `${whole(r.checkedOn.rows)} validation rows (no part set aside: too few rows)`]);
   out.push(table(['', ''], rows));
   for (const w of s.warnings) p(w.text, 'warn');
 
@@ -73,11 +74,13 @@ export function buildReport(s: AppState): string {
     if (forecast.known && forecast.known.length > 0) made.push(`Taken as known in advance: ${forecast.known.join(', ')}.`);
     made.push('The latest fifth of the dates was held back for the check; of the rest, the latest fifth chose the settings.');
   } else if (r.checkedOn?.kind === 'test') {
-    made.push('A fifth of the rows was set aside before the search and used once, to produce the numbers in this report. The model that is kept was then trained on every row with the chosen settings.');
+    made.push(r.checkedOn.latest ? 'The latest fifth of the rows by date was set aside before the search, the search validated on the latest of the rest, and the rows set aside were used once, to produce the numbers in this report. The model that is kept was then trained on every row, the latest included, with the chosen settings.' : 'A fifth of the rows was set aside before the search and used once, to produce the numbers in this report. The model that is kept was then trained on every row with the chosen settings.');
   }
   if (schema.balanced) made.push('Rare answers were weighted up in training, so that each answer counts the same in total.');
-  if (schema.calibration) made.push('Its chances were corrected to match how often the answer turned out true (a logistic correction fitted on the validation rows).');
-  if (schema.threshold !== undefined) made.push(`The second answer is given from a chance of ${percent(schema.threshold, 0)} on.`);
+  if (schema.calibration || schema.calibrations) made.push(`Its chances were corrected to match how often the answer turned out true (a logistic correction${schema.calibrations ? ` per ${task === 'multilabel' ? 'label' : 'category'}` : ''} fitted on the validation rows).`);
+  if (forecast?.fill === 'zero') made.push('A missing date counts as 0.');
+  if (forecast?.holidays) made.push(`It is told of the public holidays of ${HOLIDAY_COUNTRIES[forecast.holidays] ?? forecast.holidays}.`);
+  if (schema.threshold !== undefined) made.push(`The second answer is given from a chance of ${percent(schema.threshold, 1)} on.`);
   const rules = Object.entries(schema.monotone ?? {});
   if (rules.length > 0) made.push(`Made to keep to a direction: ${rules.map(([n, d]) => `${n} (higher never ${d === 1 ? 'lowers' : 'raises'} the answer)`).join(', ')}.`);
   out.push(`<ul>${made.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`);
@@ -134,6 +137,21 @@ export function buildReport(s: AppState): string {
     }
   }
 
+  if (r.examples && r.examples.length > 0) {
+    h2('Three rows, and why it answered as it did');
+    p(`Taken from the rows it was checked on. The answers are the ones it gave before it had learned from these rows; the reasons come from the finished model, which has. The reasons are the columns that moved the answer most, ${task === 'regression' ? 'in the units of the answer' : 'in the model’s own score, so read them for direction and relative size'}.`, 'muted');
+    for (const ex of r.examples) {
+      const a = ex.answer;
+      const said = a.probability !== null ? `${a.prediction} (${percent(a.probability, 0)} sure)` : a.prediction;
+      out.push(`<p><strong>${esc(ex.title)}.</strong> It answered ${esc(said)}; the true answer was ${esc(ex.actual === '' ? 'empty' : ex.actual)}.</p>`);
+      const top = a.reasons.filter((x) => x.amount !== 0).slice(0, 5);
+      out.push(table(['Column', 'Value in this row', task === 'regression' ? 'Moved the answer by' : 'Spoke'], top.map((x) => [
+        x.name, x.value === '' ? '(empty)' : x.value,
+        task === 'regression' ? `${x.amount > 0 ? '+' : '−'}${plainNumber(Math.abs(x.amount))}` : `${x.amount > 0 ? 'for' : 'against'} this answer`,
+      ])));
+    }
+  }
+
   h2('What it pays attention to');
   const top = [...r.importance].filter((f) => f.gain > 0).sort((a, b) => b.gain - a.gain).slice(0, 15);
   const max = top[0]?.gain ?? 1;
@@ -158,7 +176,7 @@ export function buildReport(s: AppState): string {
 
   h2('Settings');
   for (const x of s.results.filter((y) => !y.blend)) {
-    out.push(`<p><strong>${esc(engineLabel(x.engine, x.version))}</strong>, ${whole(x.rounds)} boosting rounds${r.blend ? `, ${percent(x.engine === r.engine ? r.blend.weight : 1 - r.blend.weight, 0)} of the mix` : ''}</p>`);
+    out.push(`<p><strong>${esc(engineLabel(x.engine, x.version))}</strong>, ${whole(x.rounds)} boosting rounds${r.blend ? `, ${percent(x.engine === r.engine ? r.blend.weight : 1 - r.blend.weight, 0)} of the mix${r.blend.weights ? ' on average (each category or label has its own share)' : ''}` : ''}</p>`);
     out.push(table(['Parameter', 'Range searched', 'Chosen'], SPACES[x.engine].map((sp) => [sp.name, `${sp.low} – ${sp.high}${sp.log ? ' (log)' : ''}`, x.params[sp.name] === undefined ? '–' : formatNumber(x.params[sp.name]!)])));
   }
 

@@ -1204,6 +1204,14 @@ progress {
 .fold .field-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin: 0.4rem 0; }
 .fold .field-row label { min-width: 12rem; }
 .fold .field-row input[type='number'] { width: 9rem; }
+/* The three amounts line up under each other, whatever the length of their labels. */
+.fold .money-fields .field-row { display: grid; grid-template-columns: minmax(0, 24rem) 9rem; }
+.fold .money-fields .field-row label { min-width: 0; }
+@media (max-width: 520px) { .fold .money-fields .field-row { grid-template-columns: 1fr; } }
+/* A first column of plain values sits under its heading like the others sit under theirs. */
+.check-table td:first-child { text-align: left; }
+.file-check { margin: 0.8rem 0; }
+
 fieldset.known { border: 0; padding: 0; margin: 0.6rem 0 0; }
 fieldset.known legend { font-weight: 600; padding: 0; }
 .check-table th[scope='row'] { font-weight: 500; }
@@ -1222,3 +1230,6 @@ fieldset.kinds { border: 0; padding: 0; margin: 0; }
 .kind-does, .kind-why { font-size: 0.92rem; color: var(--muted, #5a6070); }
 .kind.is-off .kind-name { color: var(--muted, #5a6070); }
 ol.plan { margin: 0.2rem 0 0.6rem; padding-left: 1.3rem; display: grid; gap: 0.45rem; }
+
+/* One library's settings table stands clear of the next. */
+.settings-engine + .settings-engine { margin-top: 1.1rem; }

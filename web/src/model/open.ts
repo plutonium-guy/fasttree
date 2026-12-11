@@ -92,6 +92,29 @@ export function mix(a: Float64Array, b: Float64Array, share: number): Float64Arr
   return out;
 }
 
+/**
+ * A mix with a share of its own per output (category or label). The values lie output by output
+ * in blocks of `block` (1 for answers, columns + 1 for reasons). `sumToOne`: answers that are the
+ * chances of one row's categories are made to add up to 1 again.
+ */
+export function mixEach(a: Float64Array, b: Float64Array, shares: number[], block = 1, sumToOne = false): Float64Array {
+  if (a.length !== b.length) throw new DataError(MISMATCH);
+  const k = shares.length;
+  const out = new Float64Array(a.length);
+  for (let i = 0; i < a.length; i++) {
+    const s = shares[Math.floor(i / block) % k]!;
+    out[i] = s * a[i]! + (1 - s) * b[i]!;
+  }
+  if (sumToOne && block === 1) {
+    for (let r = 0; r + k <= out.length; r += k) {
+      let sum = 0;
+      for (let j = 0; j < k; j++) sum += out[r + j]!;
+      if (sum > 0) for (let j = 0; j < k; j++) out[r + j]! /= sum;
+    }
+  }
+  return out;
+}
+
 export function openModel(engine: Engine, m: ModelFile): OpenModel {
   const classes = m.schema.classLabels.length;
   const main = openText(engine, m.engine, m.nativeModel, m.schema.task, classes);
@@ -110,6 +133,13 @@ export function openModel(engine: Engine, m: ModelFile): OpenModel {
       const x = main.ask(rows, wantContrib);
       const y = other.ask(rows, wantContrib);
       // Reasons are in the models' own scores; for classes the mix of chances is not exactly this, but the direction and the order are.
+      const each = b.weights && b.weights.length === main.outputs ? b.weights : null;
+      if (each) {
+        return {
+          raw: mixEach(x.raw, y.raw, each, 1, m.schema.task === 'multiclass'),
+          contrib: x.contrib && y.contrib ? mixEach(x.contrib, y.contrib, each, rows.cols + 1) : null,
+        };
+      }
       return { raw: mix(x.raw, y.raw, b.weight), contrib: x.contrib && y.contrib ? mix(x.contrib, y.contrib, b.weight) : null };
     },
     free: () => {

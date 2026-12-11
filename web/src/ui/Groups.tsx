@@ -5,12 +5,12 @@ import { plainNumber, type AppState } from './state';
 
 const percent = (v: number | null | undefined) => (v === null || v === undefined ? '–' : `${(v * 100).toLocaleString('en-US', { maximumFractionDigits: 1 })}%`);
 
-function GroupTable({ s }: { s: GroupSummary }) {
-  if (s.groups.length === 0) return <p class="hint" data-testid="groups-none">No value of “{s.column}” has at least 10 of the rows set aside, so there is nothing to compare.</p>;
+function GroupTable({ s, id, rows }: { s: GroupSummary; id: string; rows: string }) {
+  if (s.groups.length === 0) return <p class="hint" data-testid={`${id}-none`}>No value of “{s.column}” has at least 10 of {rows}, so there is nothing to compare.</p>;
   const yes = s.second ?? 'the second answer';
   return (
     <>
-      <table class="check-table" data-testid="groups-table">
+      <table class="check-table" data-testid={id}>
         <thead>
           <tr>
             <th scope="col">{s.column}</th>
@@ -49,29 +49,33 @@ function GroupTable({ s }: { s: GroupSummary }) {
   );
 }
 
-export function Groups({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
-  const g = state.groups;
-  if (!g.ready || !state.csv) return null;
+export function Groups({ state, dispatch, on }: { state: AppState; dispatch: Dispatch; on?: 'file' }) {
+  const file = on === 'file';
+  const g = file ? state.fileGroups : state.groups;
+  const checked = state.prediction?.checked;
+  if (file ? !checked : !state.groups.ready || !state.csv) return null;
+  const columns = file ? checked!.columns : state.csv!.headers.filter((h) => h !== state.models[0]?.schema.target);
   const busy = state.busy !== null || state.training !== null;
+  const id = file ? 'file-groups' : 'groups';
   return (
-    <details class="fold" data-testid="groups">
-      <summary data-testid="groups-toggle">Compare groups: is it as good for everyone?</summary>
+    <details class="fold" data-testid={id}>
+      <summary data-testid={`${id}-toggle`}>Compare groups: is it as good for everyone?</summary>
       <div class="fold-body">
         <p class="hint">
           Pick a column that splits the rows into groups (a region, an age band, a customer type). The page compares the
-          model’s answers between them on the rows set aside. The column does not have to be one the model learned from.
+          model’s answers between them on {file ? 'the rows of this file' : 'the rows set aside'}. The column does not have to be one the model learned from.
         </p>
         <div class="field-row">
-          <label for="groups-column">Groups by</label>
+          <label for={`${id}-column`}>Groups by</label>
           <select
-            id="groups-column"
-            data-testid="groups-column"
+            id={`${id}-column`}
+            data-testid={`${id}-column`}
             disabled={busy}
             value={g.column ?? ''}
-            onChange={(e) => e.currentTarget.value !== '' && dispatch({ type: 'groupsAsked', column: e.currentTarget.value })}
+            onChange={(e) => e.currentTarget.value !== '' && dispatch({ type: 'groupsAsked', column: e.currentTarget.value, ...(file ? { on: 'file' as const } : {}) })}
           >
             <option value="">Choose a column…</option>
-            {state.csv.headers.filter((h) => h !== state.models[0]?.schema.target).map((h) => (
+            {columns.map((h) => (
               <option key={h} value={h}>
                 {h}
               </option>
@@ -79,7 +83,7 @@ export function Groups({ state, dispatch }: { state: AppState; dispatch: Dispatc
           </select>
         </div>
         {g.waiting && <p class="status">Comparing…</p>}
-        {g.summary && <GroupTable s={g.summary} />}
+        {g.summary && <GroupTable s={g.summary} id={`${id}-table`} rows={file ? 'the rows of this file' : 'the rows set aside'} />}
       </div>
     </details>
   );

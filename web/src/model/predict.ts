@@ -1,10 +1,11 @@
 import Papa from 'papaparse';
 import type { Table } from '../data/csv';
 import { isMissing } from '../data/detect';
-import { DataError, encodeFeatures } from '../data/encode';
+import { DataError, encodeFeatures, encodeTraining } from '../data/encode';
 import { driftOf, type Drift } from '../data/drift';
-import { futureRows, isoDate, stepWords, stepsOf, type Future } from '../data/forecast';
-import { calibrate } from '../tuner/metrics';
+import { futureRows, historyRows, isoDate, stepWords, stepsOf, type Future } from '../data/forecast';
+import { evaluate } from '../tuner/finish';
+import { correct, type HoldoutCheck, type Scores } from '../tuner/metrics';
 import { fileColumns, fromDecimalComma, writtenCells } from '../data/reading';
 import type { Engine } from '../engine/engine';
 import type { Schema } from '../data/encode';
@@ -24,7 +25,15 @@ export interface PredictionResult {
   forecast?: ForecastView;
   /** How far the file's columns lie from the rows the model learned from, where that can be told. */
   drift?: Drift;
+  /** The file held the true answers too: how the model did on its rows. `columns`: the file's own columns, for comparing groups. */
+  checked?: { target: string; rows: number; scores: Omit<Scores, 'tuning'>; check: HoldoutCheck; columns: string[] };
 }
+
+/** True answers found in a predicted file, next to what the model gave: rows of the file, in `source`. */
+export interface Truth { source: Int32Array; y: Float32Array; pred: Float64Array; task: Schema['task']; numOutputs: number }
+
+/** Fewest rows with a true answer for a file to be worth checking the model on. */
+export const FILE_CHECK_MIN_ROWS = 30;
 
 /** The end of each history and what follows it. At most a few series are kept for drawing. */
 export interface ForecastView {
@@ -41,6 +50,8 @@ export interface ForecastView {
   /** Columns the model takes as known in advance, and forecast dates for which one of them had no value. */
   known: string[];
   blind: number;
+  /** Missing dates were counted as 0, not filled with the value before. */
+  zero?: boolean;
   series: { name: string | null; history: { when: string; value: number }[]; next: { when: string; value: number; low: number | null; high: number | null }[] }[];
 }
 
@@ -106,8 +117,7 @@ function run(engine: Engine, m: ModelFile, enc: ReturnType<typeof encodeFeatures
     throw new DataError('The model produced a prediction that is not a number, so no result was written. The model file may be damaged.');
   }
   // Two answers: the model's own chance, corrected to how often the answer turned out true.
-  const cal = m.schema.task === 'binary' ? m.schema.calibration : undefined;
-  if (cal) raw = raw.map((p) => calibrate(p, cal));
+  raw = correct(raw, m.schema.task, expected, m.schema.task === 'binary' ? m.schema.calibration : m.schema.calibrations);
   return { raw, contrib, expected };
 }
 
@@ -180,11 +190,31 @@ export function predictOne(engine: Engine, m: ModelFile, values: Record<string, 
   return { task: s.task, prediction: s.classLabels[cls] ?? '', probability: p, reasons, unusable, ...cut };
 }
 
-export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { reasons?: boolean } = {}): PredictionResult {
+/** The file's true answers where it has them: one model, one answer per row, enough rows. */
+function truthOf(t: Table, s: Schema, raw: Float64Array, expected: number): Truth | null {
+  if (s.task === 'multilabel' || s.forecast || !t.headers.includes(s.target)) return null;
+  let e;
+  try {
+    e = encodeTraining(t, s);
+  } catch {
+    return null;
+  }
+  if (!e.source || e.rows < FILE_CHECK_MIN_ROWS) return null;
+  if (s.task !== 'regression' && new Set(e.y).size < 2) return null;
+  const pred = new Float64Array(e.rows * expected);
+  e.source.forEach((row, i) => {
+    for (let k = 0; k < expected; k++) pred[i * expected + k] = raw[row * expected + k]!;
+  });
+  return { source: e.source, y: e.y, pred, task: s.task, numOutputs: expected };
+}
+
+export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { reasons?: boolean; onTruth?: (truth: Truth | null) => void } = {}): PredictionResult {
   const s = m.schema;
   const enc = encodeFeatures(t, s);
   const { raw, contrib, expected } = run(engine, m, enc, opts.reasons === true);
   const drift = driftOf(s, enc);
+  const truth = truthOf(t, s, raw, expected);
+  opts.onTruth?.(truth);
 
   let added: string[];
   const cells: string[][] = [];
@@ -253,6 +283,7 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { rea
     unparsedNumbers: enc.unparsedNumbers,
     probabilityOf: s.task === 'binary' ? (s.classLabels[1] ?? null) : null,
     ...(drift ? { drift } : {}),
+    ...(truth ? { checked: { target: s.target, rows: truth.y.length, ...evaluate(s.task, [{ y: truth.y, pred: truth.pred }], expected), columns: headers.filter((h) => h !== s.target) } } : {}),
   };
 }
 
@@ -273,6 +304,9 @@ export function forecastNext(engine: Engine, m: ModelFile, t: Table): Prediction
   const steps = stepsOf(spec);
   const listed = spec.steps !== undefined && spec.steps.length > 0;
   const { tables, futures, series, dropped, gaps, filled, short } = futureRows(t, s);
+  // Does this history still look like the one the model learned from?
+  const like = historyRows(t, s);
+  const drift = like && like.rows > 0 ? driftOf(s, encodeFeatures(like, s)) : null;
   const main = stepTexts(m.nativeModel, steps.length, listed);
   const other = m.blend ? stepTexts(m.blend.nativeModel, steps.length, listed) : null;
   let unseen = 0;
@@ -340,7 +374,8 @@ export function forecastNext(engine: Engine, m: ModelFile, t: Table): Prediction
     probabilityOf: null,
     forecast: {
       target: s.target, ahead: stepWords(spec.step, spec.horizon), seriesCount: next.size, dropped, gaps, filled, short,
-      known: spec.known ?? [], blind, series: drawn,
+      known: spec.known ?? [], blind, series: drawn, ...(spec.fill === 'zero' ? { zero: true } : {}),
     },
+    ...(drift ? { drift } : {}),
   };
 }

@@ -2,7 +2,8 @@
 // pressing Train will do: all in words, from the choices on screen. Nothing here trains anything.
 import { TEST_MIN_ROWS } from '../data/split';
 import type { Task } from '../types';
-import { BUDGET_MS, alsoChosen, dateColumns, featureChoices, forecastChoice, rulesChosen, taskOptions, trainingTask, type AppState } from './state';
+import { HOLIDAY_COUNTRIES } from '../data/holidays';
+import { BUDGET_MS, dateColumns, featureChoices, forecastChoice, rulesChosen, taskOptions, testByChosen, trainingTask, type AppState } from './state';
 
 /** A way to predict the column: one of the kinds of model, or a number followed over time. */
 export type Kind = Task | 'forecast';
@@ -81,13 +82,14 @@ export function trainingPlan(s: AppState): { title: string; text: string }[] {
   const numbers = features.filter((f) => f.kind === 'numeric').length;
   const categories = features.length - numbers;
   const out: { title: string; text: string }[] = [];
+  const latest = testByChosen(s);
   const minutes = Math.round(BUDGET_MS[s.effort] / 60_000 * 10) / 10;
   const time = minutes < 1 ? `${Math.round(BUDGET_MS[s.effort] / 1000)} seconds` : `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
 
   if (forecast) {
     out.push({
       title: 'Build rows from the history',
-      text: `The rows are put in date order${forecast.series !== null ? `, separately for each “${forecast.series}”` : ''}, and missing dates are filled with the value before them. For each date a row is made from what was known ${forecast.horizon} ${forecast.horizon === 1 ? 'step' : 'steps'} earlier: earlier values of “${s.target}” and their averages, the other ticked columns as they were then${(forecast.known ?? []).length > 0 ? `, ${forecast.known!.map((c) => `“${c}”`).join(', ')} as planned for the date itself` : ''}, and the date’s month, weekday and so on. The model learns the change since then, not the level.`,
+      text: `The rows are put in date order${forecast.series !== null ? `, separately for each “${forecast.series}”` : ''}, and a missing date ${forecast.fill === 'zero' ? 'counts as 0' : 'takes the value before it'}. For each date a row is made from what was known ${forecast.horizon} ${forecast.horizon === 1 ? 'step' : 'steps'} earlier: earlier values of “${s.target}” and their averages, the other ticked columns as they were then${(forecast.known ?? []).length > 0 ? `, ${forecast.known!.map((c) => `“${c}”`).join(', ')} as planned for the date itself` : ''}, ${forecast.holidays ? `the public holidays of ${HOLIDAY_COUNTRIES[forecast.holidays] ?? forecast.holidays} (if a step is a day), ` : ''}and the date’s month, weekday and so on. The model learns the change since then, not the level.`,
     });
     out.push({
       title: 'Hold back the latest dates',
@@ -96,7 +98,9 @@ export function trainingPlan(s: AppState): { title: string; text: string }[] {
   } else {
     out.push({
       title: 'Set rows aside',
-      text: rows >= TEST_MIN_ROWS
+      text: rows >= TEST_MIN_ROWS && latest !== null
+        ? `Of the ${whole(rows)} rows, the fifth with the latest dates in “${latest}” is set aside and not looked at until the end, so the model is judged on a time after the one it learned from. Settings are chosen on the latest of the remaining rows.`
+        : rows >= TEST_MIN_ROWS
         ? `Of the ${whole(rows)} rows, about ${whole(Math.round(rows * 0.2))} (a fifth, picked at random${task === 'regression' ? '' : ' with each answer in its share'}) are set aside and not looked at until the end.`
         : `With ${whole(rows)} rows there are too few to set a part aside (it takes ${TEST_MIN_ROWS}), so the model is judged on the rows the settings are chosen on, which flatters it a little.`,
     });
@@ -111,12 +115,12 @@ export function trainingPlan(s: AppState): { title: string; text: string }[] {
   const rules = Object.entries(rulesChosen(s));
   out.push({
     title: 'Search for good settings',
-    text: `Two libraries of boosted trees, XGBoost and LightGBM, take turns for ${time}. Each attempt trains with one set of settings and is scored on rows held back from it (${forecast ? 'the later dates' : rows * 0.8 < 2000 ? 'each fifth in turn' : 'one fifth'}); it stops adding trees when that score stops improving. The first attempt uses the libraries’ defaults, later ones aim near what worked. They aim at ${forecast ? TASK_GOAL.regression : TASK_GOAL[task]}.${rules.length > 0 ? ` Throughout, ${rules.map(([name, r]) => `a higher “${name}” may never ${r === 1 ? 'lower' : 'raise'} the answer`).join(' and ')}.` : ''}`,
+    text: `Two libraries of boosted trees, XGBoost and LightGBM, take turns for ${time}. Each attempt trains with one set of settings and is scored on rows held back from it (${forecast ? 'the later dates' : latest !== null && rows >= TEST_MIN_ROWS ? 'the latest of the remaining dates' : rows * 0.8 < 2000 ? 'each fifth in turn' : 'one fifth'}); it stops adding trees when that score stops improving. The first attempt uses the libraries’ defaults, later ones aim near what worked. They aim at ${forecast ? TASK_GOAL.regression : TASK_GOAL[task]}.${rules.length > 0 ? ` Throughout, ${rules.map(([name, r]) => `a higher “${name}” may never ${r === 1 ? 'lower' : 'raise'} the answer`).join(' and ')}.` : ''}`,
   });
   const after: string[] = [];
   if (forecast) after.push('The held-back dates are walked through in order, the model learning again before each stretch, and its misses are compared with simply repeating the earlier value. Near look-aheads get models of their own.');
   else if (rows >= TEST_MIN_ROWS) after.push('The best model of each library is scored once on the rows set aside: every number and chart you then see comes from those rows.');
-  if (!forecast && task === 'binary' && alsoChosen(s).length === 0 && rows >= TEST_MIN_ROWS) after.push('Its chances are corrected so that “70%” means right about 7 times in 10.');
+  if (!forecast && task !== 'regression' && rows >= TEST_MIN_ROWS && (task === 'binary' || !s.balance)) after.push('Its chances are corrected so that “70%” means right about 7 times in 10.');
   after.push('A mix of the two libraries is tried and offered if it does better.');
   after.push(`The models you keep are trained once more on ${forecast ? 'the whole history' : 'every row'}.`);
   out.push({ title: 'Check and finish', text: after.join(' ') });

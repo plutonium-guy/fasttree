@@ -106,6 +106,46 @@ export const TEST_MIN_ROWS = 200;
  * a rare answer keeps at least FOLDS rows in the rest, so the search can still validate on it.
  * Null when there are too few rows.
  */
+/**
+ * Sets aside the latest rows instead of random ones: `days[i]` is row i's date (NaN: none, the
+ * row stays to learn from). The fifth with the latest dates is the test part; of the rest, the
+ * latest fifth is what the search validates on. Null when there are too few dated rows.
+ */
+export function timeTestSplit(days: Float64Array): { dev: Int32Array; test: Int32Array; fold: { train: Int32Array; valid: Int32Array }; from: number } | null {
+  const dated: number[] = [];
+  for (let i = 0; i < days.length; i++) if (Number.isFinite(days[i]!)) dated.push(i);
+  if (dated.length < TEST_MIN_ROWS) return null;
+  dated.sort((a, b) => days[a]! - days[b]! || a - b);
+  // Rows of one date stay together: the cut falls where a new date begins.
+  const cutAt = (list: number[]): number => {
+    let k = Math.floor(list.length * (1 - TEST_SHARE));
+    while (k > 0 && k < list.length && days[list[k]!] === days[list[k - 1]!]) k++;
+    return k;
+  };
+  const k = cutAt(dated);
+  if (k <= 0 || k >= dated.length) return null;
+  const isTest = new Uint8Array(days.length);
+  for (let i = k; i < dated.length; i++) isTest[dated[i]!] = 1;
+  const earlier = dated.slice(0, k);
+  const v = cutAt(earlier);
+  if (v <= 0 || v >= earlier.length) return null;
+  const isValid = new Uint8Array(days.length);
+  for (let i = v; i < earlier.length; i++) isValid[earlier[i]!] = 1;
+  const dev: number[] = [];
+  const test: number[] = [];
+  const train: number[] = [];
+  const valid: number[] = [];
+  for (let i = 0; i < days.length; i++) {
+    if (isTest[i]) {
+      test.push(i);
+      continue;
+    }
+    (isValid[i] ? valid : train).push(dev.length);
+    dev.push(i);
+  }
+  return { dev: Int32Array.from(dev), test: Int32Array.from(test), fold: { train: Int32Array.from(train), valid: Int32Array.from(valid) }, from: days[dated[k]!]! };
+}
+
 export function testSplit(y: Float32Array, task: Task, rng: Rng): { dev: Int32Array; test: Int32Array } | null {
   const n = y.length;
   if (n < TEST_MIN_ROWS) return null;

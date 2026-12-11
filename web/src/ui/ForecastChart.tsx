@@ -105,7 +105,7 @@ export function BacktestChart({ check, target }: { check: Extract<HoldoutCheck, 
 {check.periods !== undefined
           ? ` These ${(check.rows ?? 0).toLocaleString('en-US')} rows played no part in choosing the settings.`
           : ` The settings were chosen on this same part${check.rows !== undefined ? ` (${check.rows.toLocaleString('en-US')} rows)` : ''}, so on truly new dates expect somewhat larger misses.`}
-        {(check.filled ?? 0) > 0 && ` ${check.filled!.toLocaleString('en-US')} missing ${check.filled === 1 ? 'date was' : 'dates were'} filled with the value before ${check.filled === 1 ? 'it' : 'them'}.`}
+        {(check.filled ?? 0) > 0 && ` ${check.filled!.toLocaleString('en-US')} missing ${check.filled === 1 ? 'date was' : 'dates were'} ${check.zero ? 'counted as 0' : `filled with the value before ${check.filled === 1 ? 'it' : 'them'}`}.`}
         {(check.gaps ?? 0) > 0 && (
           <>
             {' '}
@@ -146,7 +146,7 @@ export function BacktestChart({ check, target }: { check: Extract<HoldoutCheck, 
       )}
       {check.steps && check.steps.length > 1 && (
         <>
-          <h4>Nearer steps are easier</h4>
+          <h4>By how far ahead</h4>
           <table class="check-table" data-testid="backtest-steps">
             <thead>
               <tr>

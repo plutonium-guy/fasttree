@@ -47,7 +47,15 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    earlier values of the column and is checked on the latest fifth of the history, which it never
    sees while learning. Columns whose future values you will really have (a planned price, a
    promotion, a holiday) can be ticked as **known in advance**: add rows after the end of the
-   history with the date and those columns filled in and the value left empty.
+   history with the date and those columns filled in and the value left empty. For daily
+   amounts (sales, visits, payments) you can say that **a date missing from the file counts as
+   0**, and pick a country whose **public holidays** the model is told of (United States, United
+   Kingdom, Germany, France, Canada, Australia, India; worked out from the calendar on the page).
+
+   **Which rows are set aside.** By default a fifth of the rows, picked at random, is kept away
+   from training for the final check. In a file with a date column you can set aside **the
+   latest fifth by date** instead: the model is then judged on a period after the one it learned
+   from, as a loan or churn model is really used.
 
    **Rules the model must follow.** For a number column you can demand that a higher value never
    lowers, or never raises, the answer (a higher income must never look riskier). The libraries
@@ -82,15 +90,19 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    it, a picture of its guesses against the true values on those rows. For categories: per
    answer, how many of its rows were found and how often the model was right when it gave that
    answer, plus the grid of true against given answers (up to six answers). For two answers a
-   slider sets **from which chance the second answer is given**, showing at once how many rows
-   that finds and how many false alarms it costs; the choice is saved with the model.
+   slider sets **from which chance the second answer is given** (in whole percents, and in
+   tenths of a percent below 1% and above 99%, for answers as rare as fraud), showing at once
+   how many rows that finds and how many false alarms it costs; the choice is saved with the
+   model.
    **Choose the cut-off by money** takes what a catch is worth and what a false alarm and a miss
    cost, and shows which cut-off would have earned most. **Scorecard numbers** gives KS, Gini and
    the rows in tenths by score with lift; **Do its chances come true?** sets the chances it gave
    against how often the answer was true. **Compare groups** takes any column (a region, an age
    band) and shows, per group, how often the model is right, whom it gives the answer to and whom
    it wrongly flags. Then a chart of the columns it paid most attention to. **Download a report**
-   writes all of this, with the settings and the limits, as one HTML page that prints.
+   writes all of this, with the settings and the limits, as one HTML page that prints; it
+   includes three of the rows the model was checked on (its lowest, a middle and its highest
+   answer) with the columns that moved each answer most.
    After a change (a filter, other columns) and a second training, the earlier result is shown
    next to the new one. **Save the model to a file** writes a
    `.fasttree.json` file. **Scores, every model and the settings used** unfolds one row per
@@ -108,7 +120,10 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    once, with **why**: which columns moved it and by how much (exact SHAP values computed by the
    library itself). For a whole file, choose a CSV, Excel or Parquet file with the same feature
    columns (order does not matter, extra
-   columns are ignored, the target column may be missing). The page compares the file with the
+   columns are ignored, the target column may be missing). If the file does hold the target
+   column (at least 30 rows with an answer), the page also **scores the model on it** and lets
+   you compare groups of its rows; this works for a model loaded from a file too, so a model can
+   be checked months later on rows whose outcome has become known. The page compares the file with the
    rows the model learned from and says when a column has moved (population stability index), a
    sign that the answers deserve less trust. You get the same file back with a
    `prediction` column added, plus `probability` for yes/no targets or one `probability_<class>`
@@ -188,24 +203,33 @@ What has been measured:
   is for two-answer models only. The raw model download is a JSON list of library models, one
   per label.
 - **Rare answers weighted up.** For two answers with at least 200 rows the chances are corrected
-  back to true frequencies afterwards; for several categories or labels, and for small files,
-  they lean towards rare answers. The log loss shown is the weighted one.
+  back to true frequencies afterwards, and the cut-off moves with them (down to 0.1%; an answer
+  rarer than that keeps leaning chances). For several categories or labels, and for small
+  files, they lean towards rare answers. The log loss shown is the weighted one.
+- **The latest rows set aside.** Needs 200 rows with a date over several dates, and every
+  answer among the earlier rows. The search then validates on one hold-out (the latest fifth of
+  the earlier rows) instead of five folds. Not for several labels. The model you keep is refit
+  on all rows, the latest included.
 - **The final check.** With fewer than 200 rows nothing is set aside, and the numbers come from
   the rows the settings were chosen on (the page says so). The mix of the two libraries and the
   correction of chances are chosen on validation rows, never on the rows set aside.
 - **Comparing groups** works right after training, on the rows set aside, while the data is
-  still on the page; not for a model loaded from a file, not for forecasts. It shows gaps; it
-  does not prove or disprove fairness.
+  still on the page; and for any model, loaded ones included, on a predicted file that holds the
+  answers. Not for forecasts or several labels. It shows gaps; it does not prove or disprove
+  fairness. A score on a file that overlaps with the training rows flatters the model.
 - **Moved data.** The stability index says the inputs changed, not that the answers are wrong;
-  it needs 50 rows and is not computed for forecasts or for models saved by an earlier version.
+  it needs 50 rows and is not computed for models saved by an earlier version. For a forecast
+  it compares the newer history, turned into rows as in training, with the one learned from.
 - **Rules** are for number columns of number and yes/no models, not for categories, several
   labels or forecasts.
 - **Why an answer.** For categories the amounts are in the model's own score (log-odds), so the
   page shows direction and relative size, not units.
 - **Forecasting.** One row per date in each series, evenly spaced (days, working days, weeks,
-  months; times of day are not used). A missing date is filled with the value before it, which
-  is wrong where a missing day means zero: put the zero in the file. There is no holiday
-  calendar; give holidays as a column known in advance. Up to 8 look-aheads get a model of their
+  months; times of day are not used). A missing date is filled with the value before it, or
+  counts as 0 if you say so; one choice for the whole file. The holiday calendar covers
+  nationwide holidays by their standing rules, for daily histories only: no regional holidays,
+  no one-off days, none that follow a lunar calendar (Eid, Diwali, Lunar New Year); give those
+  as a column known in advance. Up to 8 look-aheads get a model of their
   own (4 on large data); a step in between uses the next one up. The range is the 10th to 90th
   percentile of the misses on the held-back history at that distance, not a guarantee. A column
   known in advance needs its future values in the file, or the forecast says what it lacked.
@@ -238,10 +262,13 @@ What has been measured:
 - **Rows set aside.** With 200 rows or more, 20% (stratified for classification) are set aside
   before the search and used once: every number, chart and table in the results comes from
   them. The search never sees them; the final models are then refit on all rows.
-- **Corrected chances.** For two answers, a logistic correction (Platt) is fitted on the
-  validation predictions of the best trial and saved with the model.
+- **Corrected chances.** A logistic correction (Platt) is fitted on the validation predictions
+  of the best trial and saved with the model: one for two answers, one per label for several
+  labels, and for several categories one per category (one against the rest, the row then
+  rescaled to add up to 1), kept only if it lowers the validation log loss.
 - **The mix.** The two libraries' answers are averaged with the share, in tenths, that gives the
-  lowest validation loss; the mix is offered when that beats both alone by more than 0.1%.
+  lowest validation loss; the mix is offered when that beats both alone by more than 0.1%. For
+  several categories or labels each gets a share of its own where that is better still.
 - **Validation.** Of the remaining rows, under 2,000: 5-fold cross-validation; otherwise one 80/20 hold-out split.
   Splits are stratified for classification. The splits and the samplers are seeded (42), but
   because the search is limited by time, the number of settings tried, and so the final model, can
