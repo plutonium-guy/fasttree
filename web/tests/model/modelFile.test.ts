@@ -1,0 +1,124 @@
+import { describe, expect, it } from 'vitest';
+import type { Schema } from '../../src/data/encode';
+import { ModelFileError, buildModelFile, modelFileName, parseModelFile, rawModelDownload } from '../../src/model/modelFile';
+import type { EngineResult } from '../../src/tuner/tune';
+
+const schema: Schema = {
+  target: 'species',
+  task: 'multiclass',
+  classLabels: ['a', 'b', 'c'],
+  features: [
+    { name: 'age', kind: 'numeric' },
+    { name: 'city', kind: 'categorical', categories: ['Oslo', 'Rome'] },
+  ],
+};
+const result: EngineResult = {
+  engine: 'xgboost', version: '2.1.0', params: { eta: 0.1, max_depth: 4 }, rounds: 25,
+  scores: { tuning: 0.3, accuracy: 0.9 }, trials: 12, modelText: '{"learner":{}}', importance: [1, 2],
+};
+const make = () => buildModelFile(result, schema, '2026-12-11T10:00:00.000Z');
+const edit = (f: (o: any) => void) => { const o = JSON.parse(JSON.stringify(make())); f(o); return JSON.stringify(o); };
+const fails = (text: string, re?: RegExp) => {
+  try { parseModelFile(text); } catch (e) {
+    expect(e).toBeInstanceOf(ModelFileError);
+    if (re) expect((e as Error).message).toMatch(re);
+    expect((e as Error).message).not.toMatch(/\n\s+at /);
+    return;
+  }
+  throw new Error('did not throw');
+};
+
+describe('buildModelFile', () => {
+  it('copies engine result fields and omits importance', () => {
+    const m = make();
+    expect(m).toMatchObject({ format: 'fasttree-model', formatVersion: 1, engine: 'xgboost', engineVersion: '2.1.0', rounds: 25, nativeModel: '{"learner":{}}', createdAt: '2026-12-11T10:00:00.000Z', params: result.params, scores: result.scores });
+    expect(m).not.toHaveProperty('importance');
+  });
+});
+
+describe('parseModelFile', () => {
+  it('round trips', () => {
+    expect(parseModelFile(JSON.stringify(make()))).toEqual(make());
+  });
+  it('ignores unknown keys', () => {
+    const m = parseModelFile(edit((o) => { o.extra = 1; o.schema.junk = 2; o.schema.features[0].z = 3; }));
+    expect(m).toEqual(make());
+  });
+  it('rejects truncated JSON', () => fails(JSON.stringify(make()).slice(0, 40), /not.*complete|cut off|damaged|valid/i));
+  it.each(['[]', 'null', '42', '"x"'])('rejects non-object %s', (t) => fails(t, /fasttree/i));
+  it('rejects missing or wrong format', () => {
+    fails(edit((o) => delete o.format), /fasttree/i);
+    fails(edit((o) => { o.format = 'other'; }), /fasttree/i);
+  });
+  it('rejects newer version', () => fails(edit((o) => { o.formatVersion = 2; }), /newer version/i));
+  it('rejects other versions as not a fasttree model', () => {
+    fails(edit((o) => { o.formatVersion = 'x'; }), /not a fasttree/i);
+    fails(edit((o) => { o.formatVersion = 0; }), /not a fasttree/i);
+  });
+  it('rejects unknown engine', () => fails(edit((o) => { o.engine = 'catboost'; }), /engine/i));
+  it('rejects missing schema.features', () => fails(edit((o) => delete o.schema.features), /feature/i));
+  it('rejects empty features', () => fails(edit((o) => { o.schema.features = []; }), /feature/i));
+  it('rejects empty nativeModel', () => {
+    fails(edit((o) => { o.nativeModel = ''; }), /model/i);
+    fails(edit((o) => delete o.nativeModel), /model/i);
+  });
+  it('rejects bad schema pieces', () => {
+    fails(edit((o) => { o.schema.task = 'ranking'; }), /task/i);
+    fails(edit((o) => { o.schema.target = 3; }), /target/i);
+    fails(edit((o) => { o.schema.classLabels = []; }), /class/i);
+    fails(edit((o) => { o.schema.classLabels = [1]; }), /class/i);
+    fails(edit((o) => { o.schema.features[0].kind = 'text'; }), /age/);
+    fails(edit((o) => delete o.schema.features[1].categories), /city/);
+    fails(edit((o) => { o.schema.features[1].name = 'age'; }), /age.*more than once|twice|duplicate/i);
+    fails(edit((o) => { o.schema.features[0] = null; }), /feature/i);
+  });
+  it('accepts regression with empty class labels', () => {
+    const m = buildModelFile(result, { ...schema, task: 'regression', classLabels: [] }, 't');
+    expect(parseModelFile(JSON.stringify(m))).toEqual(m);
+  });
+  it('rejects bad params, rounds, scores, createdAt, engineVersion', () => {
+    fails(edit((o) => { o.params = { eta: 'x' }; }), /setting|param/i);
+    fails(edit((o) => { o.params = null; }), /setting|param/i);
+    fails(edit((o) => { o.rounds = 0; }), /round/i);
+    fails(edit((o) => { o.rounds = 1.5; }), /round/i);
+    fails(edit((o) => { o.scores = {}; }), /score/i);
+    fails(edit((o) => { o.scores.tuning = 'a'; }), /score/i);
+    fails(edit((o) => { o.createdAt = 5; }), /date|created/i);
+    fails(edit((o) => { o.engineVersion = 5; }), /version/i);
+  });
+});
+
+describe('rawModelDownload', () => {
+  it('names xgboost and lightgbm files', () => {
+    expect(rawModelDownload(make()).filename).toBe('species.xgboost.json');
+    const l = { ...make(), engine: 'lightgbm' as const };
+    expect(rawModelDownload(l).filename).toBe('species.lightgbm.txt');
+  });
+  it('sanitizes the target and falls back to model', () => {
+    const s = (t: string) => rawModelDownload({ ...make(), schema: { ...schema, target: t } }).filename;
+    expect(s('my target/é')).toBe('my_target__.xgboost.json');
+    expect(s('')).toBe('model.xgboost.json');
+  });
+  it('returns the native model text unchanged', () => expect(rawModelDownload(make()).text).toBe('{"learner":{}}'));
+  it('note lists features, categories, NaN, and class labels', () => {
+    const n = rawModelDownload(make()).note;
+    expect(n).toMatch(/0\D.*age/);
+    expect(n).toMatch(/1\D.*city/);
+    expect(n).toContain('Oslo → 0');
+    expect(n).toContain('Rome → 1');
+    expect(n).toMatch(/NaN/);
+    expect(n.indexOf('age')).toBeLessThan(n.indexOf('city'));
+    expect(n).toMatch(/0.*a.*1.*b.*2.*c/s);
+  });
+  it('note has no class labels for regression', () => {
+    const n = rawModelDownload({ ...make(), schema: { ...schema, task: 'regression', classLabels: [] } }).note;
+    expect(n).not.toMatch(/class/i);
+  });
+});
+
+describe('modelFileName', () => {
+  it('builds the fasttree file name', () => {
+    expect(modelFileName(make())).toBe('species-xgboost.fasttree.json');
+    expect(modelFileName({ ...make(), schema: { ...schema, target: 'a b' } })).toBe('a_b-xgboost.fasttree.json');
+  });
+});
