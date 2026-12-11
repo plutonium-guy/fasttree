@@ -1,0 +1,168 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import Papa from 'papaparse';
+import { parseCsv } from '../../src/data/csv';
+import { DataError, buildSchema, encodeTraining } from '../../src/data/encode';
+import type { Schema } from '../../src/data/encode';
+import { loadEngine } from '../../src/engine/engine';
+import type { EngineHandle } from '../../src/engine/engine';
+import { buildModelFile } from '../../src/model/modelFile';
+import type { ModelFile } from '../../src/model/modelFile';
+import { predictTable } from '../../src/model/predict';
+import { DEFAULTS, engineParams } from '../../src/tuner/spaces';
+import type { EngineName, Task } from '../../src/types';
+
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const CITIES = ['Oslo', 'Rome', 'Kyiv'];
+function trainCsv(task: Task, n = 300): string {
+  const r = rng(7);
+  const lines = ['a,b,city,target'];
+  for (let i = 0; i < n; i++) {
+    const a = r(), b = r(), c = Math.floor(r() * 3);
+    const s = 2 * a + b + c * 0.5;
+    let t: string;
+    if (task === 'regression') t = String(s);
+    else if (task === 'binary') t = s > 1.7 ? 'yes' : 'no';
+    else t = s < 1.3 ? 'low' : s < 2.1 ? 'mid' : 'high';
+    lines.push(`${a},${b},${CITIES[c]},${t}`);
+  }
+  return lines.join('\n');
+}
+
+let engine: EngineHandle;
+beforeAll(async () => {
+  engine = await loadEngine({ quiet: true });
+}, 60_000);
+
+async function trainModel(name: EngineName, task: Task): Promise<ModelFile> {
+  const t = await parseCsv(trainCsv(task));
+  const schema: Schema = buildSchema(t, 'target', task, [
+    { name: 'a', kind: 'numeric' }, { name: 'b', kind: 'numeric' }, { name: 'city', kind: 'categorical' },
+  ]);
+  const e = encodeTraining(t, schema);
+  const numClass = task === 'multiclass' ? schema.classLabels.length : 1;
+  const ds = engine.createDataset(name, e.x, e.rows, e.cols, e.y, e.catIdx);
+  const b = engine.createBooster(name, ds, engineParams(name, task, numClass, DEFAULTS[name], 42));
+  try {
+    for (let i = 0; i < 20; i++) b.update();
+    return buildModelFile(
+      { engine: name, version: engine.version(name), params: DEFAULTS[name], rounds: 20, scores: { tuning: 0 }, trials: 1, modelText: b.save(), importance: [] },
+      schema, '2026-12-11T00:00:00.000Z',
+    );
+  } finally {
+    b.free();
+    ds.free();
+  }
+}
+
+const parse = (csv: string) => Papa.parse<string[]>(csv, { skipEmptyLines: true }).data;
+const NEW = 'a,b,city,note\n0.9,0.8,Rome,x\n0.1,0.1,Oslo,y\n0.5,0.5,Kyiv,z';
+
+describe.each(['xgboost', 'lightgbm'] as EngineName[])('predictTable regression/binary: %s', (name) => {
+  it('regression appends prediction and keeps columns and order', async () => {
+    const m = await trainModel(name, 'regression');
+    const res = predictTable(engine, m, await parseCsv(NEW));
+    expect(res.rows).toBe(3);
+    const rows = parse(res.csv);
+    expect(rows[0]).toEqual(['a', 'b', 'city', 'note', 'prediction']);
+    expect(rows.slice(1).map((r) => r.slice(0, 4).join(','))).toEqual(['0.9,0.8,Rome,x', '0.1,0.1,Oslo,y', '0.5,0.5,Kyiv,z']);
+    const p = rows.slice(1).map((r) => Number(r[4]));
+    expect(p.every(Number.isFinite)).toBe(true);
+    expect(p[0]!).toBeGreaterThan(p[1]!);
+    expect(res.csv.includes('\r')).toBe(false);
+  });
+
+  it('binary appends label prediction and probability of classLabels[1]', async () => {
+    const m = await trainModel(name, 'binary');
+    expect(m.schema.classLabels).toEqual(['no', 'yes']);
+    const res = predictTable(engine, m, await parseCsv(NEW));
+    const rows = parse(res.csv);
+    expect(rows[0]).toEqual(['a', 'b', 'city', 'note', 'prediction', 'probability']);
+    for (const r of rows.slice(1)) {
+      const pr = Number(r[5]);
+      expect(pr).toBeGreaterThanOrEqual(0);
+      expect(pr).toBeLessThanOrEqual(1);
+      expect(r[4]).toBe(pr >= 0.5 ? 'yes' : 'no');
+    }
+    expect(rows[1]![4]).toBe('yes');
+    expect(rows[2]![4]).toBe('no');
+  });
+
+  it('reordered and extra columns give the same predictions', async () => {
+    const m = await trainModel(name, 'regression');
+    const a = parse(predictTable(engine, m, await parseCsv(NEW)).csv).slice(1).map((r) => r[4]);
+    const re = 'extra,city,note,b,a\n1,Rome,x,0.8,0.9\n2,Oslo,y,0.1,0.1\n3,Kyiv,z,0.5,0.5';
+    const b = parse(predictTable(engine, m, await parseCsv(re)).csv).slice(1).map((r) => r[5]);
+    expect(b).toEqual(a);
+  });
+});
+
+describe('predictTable details', () => {
+  it('multiclass appends prediction and probability_<label> per class', async () => {
+    const m = await trainModel('lightgbm', 'multiclass');
+    const labels = m.schema.classLabels;
+    expect(labels.length).toBe(3);
+    const rows = parse(predictTable(engine, m, await parseCsv(NEW)).csv);
+    expect(rows[0]).toEqual(['a', 'b', 'city', 'note', 'prediction', ...labels.map((l) => `probability_${l}`)]);
+    for (const r of rows.slice(1)) {
+      const ps = r.slice(5).map(Number);
+      expect(ps.reduce((s, v) => s + v, 0)).toBeCloseTo(1, 3);
+      expect(r[4]).toBe(labels[ps.indexOf(Math.max(...ps))]);
+    }
+    expect(rows[1]![4]).toBe('high');
+    expect(rows[2]![4]).toBe('low');
+  });
+
+  it('missing feature column throws DataError naming it', async () => {
+    const m = await trainModel('xgboost', 'regression');
+    const t = await parseCsv('a,city\n1,Rome\n2,Oslo');
+    expect(() => predictTable(engine, m, t)).toThrowError(DataError);
+    expect(() => predictTable(engine, m, t)).toThrowError(/"b"/);
+  });
+
+  it('counts unseen categories and unparsed numbers without failing', async () => {
+    const m = await trainModel('xgboost', 'regression');
+    const t = await parseCsv('a,b,city\nabc,0.5,Paris\n0.5,0.5,Rome\n0.5,oops,Tokyo');
+    const res = predictTable(engine, m, t);
+    expect(res.unseenCategories).toBe(2);
+    expect(res.unparsedNumbers).toBe(2);
+    expect(res.rows).toBe(3);
+  });
+
+  it('quotes cells containing commas, quotes and newlines', async () => {
+    const m = await trainModel('xgboost', 'regression');
+    const t = await parseCsv('a,b,city,note\n0.5,0.5,Rome,"hi, ""there"""\n0.4,0.4,Oslo,"two\nlines"');
+    const res = predictTable(engine, m, t);
+    expect(res.csv).toContain('"hi, ""there"""');
+    const rows = Papa.parse<string[]>(res.csv, { skipEmptyLines: true }).data;
+    expect(rows[1]![3]).toBe('hi, "there"');
+    expect(rows[2]![3]).toBe('two\nlines');
+    expect(rows[1]).toHaveLength(5);
+  });
+
+  it('renames new columns that collide with existing headers', async () => {
+    const m = await trainModel('lightgbm', 'binary');
+    const t = await parseCsv('a,b,city,prediction,probability\n0.5,0.5,Rome,p,q\n0.1,0.1,Oslo,p,q');
+    const rows = parse(predictTable(engine, m, t).csv);
+    expect(rows[0]).toEqual(['a', 'b', 'city', 'prediction', 'probability', 'prediction_2', 'probability_2']);
+    expect(rows[1]!.slice(3, 5)).toEqual(['p', 'q']);
+    const t2 = await parseCsv('a,b,city,prediction,prediction_2\n0.5,0.5,Rome,p,q');
+    const m2 = await trainModel('xgboost', 'regression');
+    expect(parse(predictTable(engine, m2, t2).csv)[0]).toEqual(['a', 'b', 'city', 'prediction', 'prediction_2', 'prediction_3']);
+  });
+
+  it('rejects a model file whose output count does not match its schema', async () => {
+    const m = await trainModel('xgboost', 'regression');
+    const bad: ModelFile = { ...m, schema: { ...m.schema, task: 'multiclass', classLabels: ['a', 'b', 'c'] } };
+    expect(() => predictTable(engine, bad, { headers: ['a', 'b', 'city'], columns: [['1'], ['1'], ['Rome']], rows: 1 })).toThrowError(DataError);
+  });
+});
