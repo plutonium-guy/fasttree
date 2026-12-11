@@ -9,3 +9,7 @@ node_modules/
 dist/
 .DS_Store
 .superpowers/
+
+# engine build output
+engine/build-*/
+web/src/engine/gen/

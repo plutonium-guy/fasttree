@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Build the fasttree engine.
+#   engine/build.sh wasm    -> engine/build-wasm/, copies fasttree.js + fasttree.wasm to web/src/engine/gen/
+#   engine/build.sh native  -> engine/build-native/
+set -euo pipefail
+
+ENGINE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(dirname "$ENGINE_DIR")"
+GEN_DIR="$REPO_DIR/web/src/engine/gen"
+
+usage() {
+  echo "usage: $0 wasm|native" >&2
+  exit 2
+}
+
+[[ $# -eq 1 ]] || usage
+
+case "$1" in
+  wasm)
+    BUILD_DIR="$ENGINE_DIR/build-wasm"
+    emcmake cmake -G Ninja -S "$ENGINE_DIR" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$BUILD_DIR" --target fasttree
+    mkdir -p "$GEN_DIR"
+    cp "$BUILD_DIR/fasttree.js" "$BUILD_DIR/fasttree.wasm" "$GEN_DIR/"
+    echo "wrote $GEN_DIR/fasttree.js and fasttree.wasm"
+    ;;
+  native)
+    BUILD_DIR="$ENGINE_DIR/build-native"
+    cmake -G Ninja -S "$ENGINE_DIR" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$BUILD_DIR"
+    echo "built $BUILD_DIR"
+    ;;
+  *)
+    usage
+    ;;
+esac
