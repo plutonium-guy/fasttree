@@ -76,6 +76,18 @@ class LgbBooster : public Booster {
     }
   }
 
+  void Contrib(const Dataset& data, int num_iteration, double* out, int out_len) override {
+    const LgbDataset& ds = AsLgb(data);
+    int64_t len = 0;
+    Check(LGBM_BoosterPredictForMat(handle_, ds.matrix.data(), C_API_DTYPE_FLOAT32, ds.rows, ds.cols, 1,
+                                    C_API_PREDICT_CONTRIB, 0, num_iteration > 0 ? num_iteration : -1,
+                                    "num_threads=1", &len, out));
+    if (len != out_len) {
+      throw Error("LightGBM returned " + std::to_string(len) + " contributions, expected " +
+                  std::to_string(out_len));
+    }
+  }
+
   void ImportanceGain(double* out, int cols) override {
     int num_feature = 0;
     Check(LGBM_BoosterGetNumFeature(handle_, &num_feature));

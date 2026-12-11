@@ -17,7 +17,8 @@ describe('buildSchema', () => {
   it('fills categories and class labels', () => {
     const s = buildSchema(t, 'y', 'binary', feats);
     expect(s.classLabels).toEqual(['no', 'yes']);
-    expect(s.features[0]).toEqual({ name: 'n', kind: 'numeric' });
+    expect(s.features[0]).toMatchObject({ name: 'n', kind: 'numeric' });
+    expect(typeof s.features[0]!.typical).toBe('string');
     expect(s.features[1]!.categories).toEqual(['a', 'b']);
   });
   it('numeric target labels ordered numerically, "1" and "1.0" one class', () => {

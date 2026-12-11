@@ -102,6 +102,22 @@ class XgbBooster : public Booster {
     for (int i = 0; i < out_len; ++i) out[i] = pred[i];
   }
 
+  void Contrib(const Dataset& data, int num_iteration, double* out, int out_len) override {
+    // type 2 = feature contributions (TreeSHAP), one extra bias entry per output.
+    const std::string config = R"({"type":2,"training":false,"iteration_begin":0,"iteration_end":)" +
+                               std::to_string(num_iteration) + R"(,"strict_shape":false})";
+    const bst_ulong* shape = nullptr;
+    bst_ulong dim = 0;
+    const float* pred = nullptr;
+    Check(XGBoosterPredictFromDMatrix(handle_, Handle(data), config.c_str(), &shape, &dim, &pred));
+    bst_ulong n = 1;
+    for (bst_ulong i = 0; i < dim; ++i) n *= shape[i];
+    if (n != static_cast<bst_ulong>(out_len)) {
+      throw Error("XGBoost returned " + std::to_string(n) + " contributions, expected " + std::to_string(out_len));
+    }
+    for (int i = 0; i < out_len; ++i) out[i] = pred[i];
+  }
+
   void ImportanceGain(double* out, int cols) override {
     bst_ulong num_feature = 0;
     Check(XGBoosterGetNumFeature(handle_, &num_feature));

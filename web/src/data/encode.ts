@@ -1,9 +1,23 @@
 import type { Task } from '../types';
 import type { Table } from './csv';
 import { classLabelsOf, isMissing, parseNumber } from './detect';
+import type { Reading } from './reading';
 
-export interface FeatureSpec { name: string; kind: 'numeric' | 'categorical'; categories?: string[]; }
-export interface Schema { target: string; task: Task; classLabels: string[]; features: FeatureSpec[]; }
+export interface FeatureSpec {
+  name: string;
+  kind: 'numeric' | 'categorical';
+  categories?: string[];
+  /** A usual value in the training data (the middle number, or the most common text), as a starting point for typing a row in by hand. */
+  typical?: string;
+}
+export interface Schema {
+  target: string;
+  task: Task;
+  classLabels: string[];
+  features: FeatureSpec[];
+  /** How the training file's columns were read, so later files are read the same way. */
+  reading?: Reading;
+}
 export interface Encoded { x: Float32Array; y: Float32Array; rows: number; cols: number; catIdx: number[]; droppedRows: number; }
 
 export class DataError extends Error {
@@ -40,13 +54,45 @@ export function buildSchema(
     if (f.name === target) throw new DataError(`The target column "${target}" cannot also be a feature.`);
     const col = columnOf(t, f.name);
     if (!col) throw new DataError(`The feature column "${f.name}" is not in the table.`);
-    if (f.kind === 'numeric') return { name: f.name, kind: 'numeric' };
-    const set = new Set<string>();
-    for (const c of col) if (!isMissing(c)) set.add(c.trim());
-    return { name: f.name, kind: 'categorical', categories: [...set].sort() };
+    if (f.kind === 'numeric') {
+      const typical = middleNumber(col);
+      return { name: f.name, kind: 'numeric', ...(typical === null ? {} : { typical }) };
+    }
+    const counts = new Map<string, number>();
+    for (const c of col) if (!isMissing(c)) counts.set(c.trim(), (counts.get(c.trim()) ?? 0) + 1);
+    const categories = [...counts.keys()].sort();
+    let typical: string | null = null;
+    for (const v of categories) if (typical === null || counts.get(v)! > counts.get(typical)!) typical = v;
+    return { name: f.name, kind: 'categorical', categories, ...(typical === null ? {} : { typical }) };
   });
   const classLabels = task === 'regression' ? [] : classLabelsOf(targetCol).labels;
-  return { target, task, classLabels, features: specs };
+  const reading = readingFor(t, specs);
+  return { target, task, classLabels, features: specs, ...(reading ? { reading } : {}) };
+}
+
+/** The median of the column's numbers, written plainly; null when it has none. */
+function middleNumber(col: string[]): string | null {
+  const values: number[] = [];
+  for (const c of col) {
+    const v = parseNumber(c);
+    if (!Number.isNaN(v)) values.push(v);
+  }
+  if (values.length === 0) return null;
+  values.sort((a, b) => a - b);
+  return String(Number(values[(values.length - 1) >> 1]!.toPrecision(6)));
+}
+
+/** The part of the table's reading that the chosen features depend on. */
+function readingFor(t: Table, specs: FeatureSpec[]): Reading | null {
+  if (!t.reading) return null;
+  const used = new Set(specs.map((f) => f.name));
+  const decimalComma = t.reading.decimalComma.filter((name) => used.has(name));
+  const dates: Reading['dates'] = {};
+  for (const [part, source] of Object.entries(t.derived ?? {})) {
+    const order = t.reading.dates[source];
+    if (used.has(part) && order) dates[source] = order;
+  }
+  return decimalComma.length === 0 && Object.keys(dates).length === 0 ? null : { decimalComma, dates };
 }
 
 function featureMatrix(t: Table, s: Schema, keep: ArrayLike<number> | null, rows: number) {

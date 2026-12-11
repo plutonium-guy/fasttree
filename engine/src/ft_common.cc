@@ -230,6 +230,24 @@ int ft_booster_predict(FtBooster* b, const FtDataset* data, int num_iteration, d
   });
 }
 
+int ft_booster_contrib(FtBooster* b, const FtDataset* data, int num_iteration, double* out,
+                       int out_len) {
+  return Guard([&] {
+    Require(b != nullptr, "booster is NULL");
+    Require(data != nullptr, "dataset is NULL");
+    Require(out != nullptr, "out is NULL");
+    Require(data->impl->engine == b->engine, "dataset belongs to the other engine");
+    Require(num_iteration >= 0, "num_iteration must not be negative (0 = all rounds)");
+    const long long need = static_cast<long long>(data->impl->rows) * b->impl->NumOutputs() *
+                           (data->impl->cols + 1);
+    if (out_len != need) {
+      throw ft::Error("out_len is " + std::to_string(out_len) +
+                      ", expected rows * num_outputs * (cols + 1) = " + std::to_string(need));
+    }
+    b->impl->Contrib(*data->impl, num_iteration, out, out_len);
+  });
+}
+
 int ft_booster_importance_gain(FtBooster* b, double* out, int cols) {
   return Guard([&] {
     Require(b != nullptr, "booster is NULL");

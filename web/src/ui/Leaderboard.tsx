@@ -1,7 +1,8 @@
 import { modelFileName, rawModelDownload } from '../model/modelFile';
 import { SPACES } from '../tuner/spaces';
+import { CheckChart } from './CheckChart';
 import { downloadText } from './download';
-import { formatNumber, knownEngineLabel, leaderboard, qualitySentence, topImportance, type AppState } from './state';
+import { formatNumber, knownEngineLabel, leaderboard, qualitySentence, resultsAreStale, topImportance, type AppState } from './state';
 
 /** The finished model: how good it is in plain words, what it looked at, and the details for those who want them. */
 export function Results({ state, onRevise }: { state: AppState; onRevise: () => void }) {
@@ -25,11 +26,31 @@ export function Results({ state, onRevise }: { state: AppState; onRevise: () => 
       <p class="hint">
         The best of {attempts.toLocaleString('en-US')} attempts, made with {bestRow.engine}.
       </p>
+      {state.previous && state.trainedOn && (
+        <p class="compare" data-testid="compare">
+          <strong>Before</strong> ({rowsWords(state.previous)}): {state.previous.quality}
+          <br />
+          <strong>Now</strong> ({rowsWords(state.trainedOn)}): see above.
+        </p>
+      )}
+      {resultsAreStale(state) && state.trainedOn && (
+        <p class="warning" data-testid="stale">
+          This model was trained on {rowsWords(state.trainedOn)}. The rows have changed since; it still works, and you
+          can train again to learn from the rows now chosen. The two results will be shown side by side.
+        </p>
+      )}
       {state.droppedRows > 0 && (
         <p class="warning">
           {state.droppedRows.toLocaleString('en-US')} {state.droppedRows === 1 ? 'row was' : 'rows were'} left out
           because the column to predict was empty or unreadable there.
         </p>
+      )}
+
+      {best.check && (
+        <>
+          <h3>How close it gets</h3>
+          <CheckChart check={best.check} target={bestModel?.schema.target ?? 'the column'} labels={bestModel?.schema.classLabels ?? []} />
+        </>
       )}
 
       {importance.length > 0 && (
@@ -130,6 +151,11 @@ export function Results({ state, onRevise }: { state: AppState; onRevise: () => 
       </details>
     </section>
   );
+}
+
+function rowsWords(t: { rows: number; filter: string | null }): string {
+  const rows = `${t.rows.toLocaleString('en-US')} ${t.rows === 1 ? 'row' : 'rows'}`;
+  return t.filter ? `${rows} where ${t.filter}` : `all ${rows}`;
 }
 
 /** The search ranges and the chosen settings, for people who know gradient boosting. */

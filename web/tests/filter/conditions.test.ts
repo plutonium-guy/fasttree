@@ -112,3 +112,12 @@ describe('csvHeaderLine', () => {
     expect(csvHeaderLine(['a', 'b c', 'd,e', 'f"g', ' h'])).toBe('a,b c,"d,e","f""g"," h"\n');
   });
 });
+
+describe('decimal-comma columns', () => {
+  it('read typed numbers the way the column writes them', () => {
+    const cols = [{ name: 'size', numeric: true, decimalComma: true }];
+    expect(conditionSql({ column: 'size', op: 'gt', value: '3,5' }, cols)).toBe('"size" > 3.5');
+    expect(conditionSql({ column: 'size', op: 'gt', value: '1.234,5' }, cols)).toBe('"size" > 1234.5');
+    expect(conditionSql({ column: 'size', op: 'gt', value: '3,5' }, [{ name: 'size', numeric: true }])).toBe('"size" > 35');
+  });
+});

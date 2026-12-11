@@ -77,6 +77,7 @@ if(EMSCRIPTEN)
     _ft_booster_eval
     _ft_booster_num_outputs
     _ft_booster_predict
+    _ft_booster_contrib
     _ft_booster_importance_gain
     _ft_booster_save
     _ft_booster_load

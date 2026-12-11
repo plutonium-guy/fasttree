@@ -13,9 +13,10 @@ uploaded anywhere, and the page works from any static web host.
 
 Open the hosted page (or your own build, see below) in a current desktop browser.
 
-1. **Your data.** Choose or drag in a CSV file with column names in the first row. Excel, Numbers
-   and Google Sheets can all save one. No file at hand? **Try it with example data** loads 500
-   made-up home sales.
+1. **Your data.** Choose or drag in a CSV, Excel (`.xlsx`, first sheet) or Parquet file with
+   column names in the first row. No file at hand? **Try it with example data** loads 500
+   made-up home sales. The data and any model you train are kept in this browser's own storage,
+   so reloading or closing the page does not lose them; **Start over** forgets them.
 2. **What to predict.** The page shows the first rows of your data. Click the name of the column
    the model should learn to fill in (or pick it from the list). The page says in a sentence what
    it understood: a number, one of two answers, or one of several categories. Where another
@@ -24,31 +25,48 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    minutes unless you change that, runs in the background, and the page stays responsive. You can
    **finish now with the best so far** at any time.
 
+   Before training the page points out what is **worth a look**: a column that gives the answer
+   away almost exactly (often one that is only filled in once the answer is known), very few
+   rows, an answer that is very rare, or many empty answers. None of these stops training.
+
+   **Graphs of your data** shows any column you pick: how its values are spread, and how they go
+   with the column you are predicting (a dot per row, or the average or share per group).
+
    Two things are folded away below the button until you want them:
    - **Use only some of the rows.** Build a filter from conditions such as `city is Lyon` and
      `price is more than 100000`, joined by "all" or "any", or write the condition in SQL. The
      page shows how many rows the filter keeps before you use it, and your other choices are kept.
      The filter runs in [DuckDB](https://duckdb.org), which is fetched (about 8 MB compressed) only
      when you open the filter, and like everything else runs inside the tab.
-   - **Choose the columns it learns from, and how long it searches.** Columns that look like IDs,
-     dates or a single repeated value start unticked. Each column is read as a number or a
+   - **Choose the columns it learns from, and how long it searches.** Columns that look like IDs
+     or a single repeated value start unticked. A date column (`2024-03-09`, `09/03/2024`,
+     `09.03.2024`) is used through four number columns made from it: year, month, day and
+     weekday. Each column is read as a number or a
      category; the page guesses which, and you can change it (a column can only be a number if its
      cells read as numbers). Numbers may be written like `1234.5`, `1,234.5`, `$1,200`, `-€5` or
-     `45%` (read as 45); use a dot for decimals. The search takes Quick (about 30 seconds),
+     `45%` (read as 45). A column written with decimal commas (`3,5`, `1.234,5`, as in files that
+     separate cells with `;`) is recognised and read correctly. The search takes Quick (about 30 seconds),
      Balanced (about 2 minutes) or Thorough (about 10 minutes).
 4. **Your model is ready.** One sentence says how good the model is on rows it had not seen: how
    far off its guess was on average for a number, or how often it was right for a category. Below
-   it, a chart of the columns it paid most attention to. **Save the model to a file** writes a
+   it, a picture of its guesses against the true values on those rows (or, for categories, how
+   many rows of each answer it got right), and a chart of the columns it paid most attention to.
+   After a change (a filter, other columns) and a second training, the earlier result is shown
+   next to the new one. **Save the model to a file** writes a
    `.fasttree.json` file. **Scores, both models and the settings used** unfolds one row per
    library with its validation score (RMSE for numbers, log loss for classes, plus MAE and R², or
    accuracy and AUC), the number of settings tried, **Raw model for Python** (the library's own
    model file), and the ranges searched with the settings chosen. **Change something and train
    again** brings the choices back.
-5. **Predict new rows.** Choose a CSV with the same feature columns (order does not matter, extra
+5. **Use the model.** **Try one by hand**: type the values of one row and the answer appears at
+   once, with **why**: which columns moved it and by how much (exact SHAP values computed by the
+   library itself). For a whole file, choose a CSV, Excel or Parquet file with the same feature
+   columns (order does not matter, extra
    columns are ignored, the target column may be missing). You get the same file back with a
    `prediction` column added, plus `probability` for yes/no targets or one `probability_<class>`
    column per class. For a yes/no target the page says whose chance it is, as in
-   `The "probability" column is the chance of "yes".` Instead of training first, you can **load
+   `The "probability" column is the chance of "yes".` Tick the box to also get a `why` column
+   naming the three columns that moved each answer most. Instead of training first, you can **load
    the model file** you saved earlier, on any computer; that link is always at the bottom of the
    page.
 
@@ -89,8 +107,15 @@ What has been measured:
 
 ## Limits
 
-- **One thread.** Training runs in a single Web Worker without threads (threads would need special
-  server headers). It is slower than the same library on a multi-core machine.
+- **Cores.** Each library runs single-threaded (threads would need special server headers), so
+  the page uses more processor cores by running whole trials side by side in up to three helper
+  workers, each with its own copy of the engine and the data. The search tries more settings in
+  the same time; one model is not trained faster. Large data gets fewer helpers so the copies fit
+  in memory.
+- **Kept in the browser.** Data up to 100 MB and the trained models are stored in IndexedDB on
+  this computer only. On a shared computer, press **Start over** when done.
+- **Offline.** After the first visit a service worker serves the page without a connection. The
+  filter and the Parquet reader work offline once they have been used online.
 - **Data size.** WebAssembly here has a 32-bit address space (at most 4 GB of memory). A few hundred
   thousand rows is comfortable. Above 500,000 rows or 200 MB the page warns that training may be slow
   or run out of memory, but does not refuse. If memory does run out, the page says so in plain words
@@ -99,10 +124,18 @@ What has been measured:
   grouping commas and `%`, and text without regard to capitals. Cells are passed through unchanged,
   so a filtered file trains exactly like the same rows saved by hand. If DuckDB reads a file's
   columns differently from the rest of the page, the filter says so and is not offered for it.
-- **Number formats.** A decimal comma (`3,5`) is not read as a number: use a dot for decimals.
-  Thousands separators must be commas in groups of three (`1,234,567`).
+- **Number formats.** A column is read with decimal commas only when its cells do not read as
+  ordinary numbers: a column holding nothing but values like `1,234` is taken as one thousand two
+  hundred and thirty-four. A model remembers how its training columns were read and reads later
+  files the same way.
+- **Dates.** Where nothing in a column settles the order (every day is 12 or less), slashes are
+  read month first and dots or dashes day first. Times of day are not used.
+- **Excel.** Only `.xlsx`/`.xlsm`, first sheet; formulas give their last saved result. Old `.xls`
+  files must be saved again as `.xlsx` or CSV.
+- **Why an answer.** For categories the amounts are in the model's own score (log-odds), so the
+  page shows direction and relative size, not units.
 - **No GPU**, no distributed training, no ranking objectives, no time-series handling, and no text
-  or date feature engineering.
+  feature engineering.
 - **No CatBoost.** It was considered and dropped before a WebAssembly build was attempted; the
   project uses the two libraries that were shown to compile from unmodified source.
 - **Browsers.** Current desktop Chrome, Edge, Firefox and Safari, with WebAssembly SIMD and
@@ -202,15 +235,19 @@ npm run build                             # static site in web/dist/
 a sub-path. It needs no special headers. The test suite serves it under `/fasttree/`, as GitHub
 Pages would.
 
+Every push to `main` is built, unit-tested and published to GitHub Pages by
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) (the engine build is cached, so
+most runs take a couple of minutes).
+
 ## Tests
 
 | Command | What it checks |
 |---|---|
-| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction, worker protocol, filter conditions, page state. |
+| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction and its reasons, decimal commas and dates, data warnings, graph numbers, helper workers, worker protocol, filter conditions, page state. |
 | `cd web && npm run test:highmem` | Opt-in (about 14 s and 2.5 GB of memory, skipped by `npm test`): the engine wrapper with the heap filled past 2 GB. |
 | `engine/test/parity.sh` | Builds the engine natively and to WebAssembly and compares 12 training cases (see above). Ends with `parity ok: 12 cases`. |
 | `cd web && npm run python-check` | Exports raw models from the WebAssembly build and checks them in the Python `xgboost` and `lightgbm` packages. Creates `web/scripts/.venv` with uv. Ends with `python check ok: 6 models`. |
-| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |
+| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), graphs, a row typed by hand, the "why" column, a reload that keeps the session, Excel and Parquet files, decimal commas, the give-away warning, working offline, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |
 
 ## Project layout
 
@@ -228,11 +265,13 @@ web/
   src/model/          .fasttree.json files and prediction
   src/worker/         Web Worker and its message protocol (only the worker loads WebAssembly)
   src/filter/         the row filter: conditions to SQL, and the DuckDB session (loaded on demand)
+  src/import/         Excel and Parquet files turned into CSV (loaded on demand)
   src/ui/             the page (Preact)
   tests/              unit tests
   e2e/                Playwright tests
   scripts/            Python check
-  public/             files copied into the site as-is (third-party notices)
+  public/             files copied into the site as-is (third-party notices, the service worker,
+                      DuckDB's Parquet extension)
 docs/                 design document
 spike/                the throwaway feasibility spike (reference only)
 NOTICE                licences of all third-party code in the built site
@@ -246,7 +285,7 @@ The page ships compiled code from XGBoost (Apache License 2.0) and LightGBM (MIT
 third-party code they bundle (dmlc-core, Eigen, fmt, fast_double_parser, nanoarrow), the Emscripten
 runtime, and the JavaScript libraries Preact and PapaParse (MIT). The row filter adds DuckDB and
 DuckDB-Wasm (MIT) with the third-party code in DuckDB's source tree, Apache Arrow JS and
-FlatBuffers (Apache License 2.0) and tslib (0BSD). The typeface is Atkinson Hyperlegible Next (SIL
+FlatBuffers (Apache License 2.0) and tslib (0BSD). Excel files are opened with fflate (MIT). The typeface is Atkinson Hyperlegible Next (SIL
 Open Font License 1.1). Their licence texts are in
 [`NOTICE`](NOTICE); the same file is published with the site as `THIRD_PARTY_NOTICES.txt` and linked
 from the page footer.

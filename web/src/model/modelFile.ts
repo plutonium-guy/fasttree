@@ -1,4 +1,5 @@
 import type { FeatureSpec, Schema } from '../data/encode';
+import type { DateOrder, Reading } from '../data/reading';
 import type { Scores } from '../tuner/metrics';
 import type { Params } from '../tuner/spaces';
 import type { EngineResult } from '../tuner/tune';
@@ -51,10 +52,11 @@ const TASKS: Task[] = ['regression', 'binary', 'multiclass'];
 function parseFeature(v: unknown, index: number): FeatureSpec {
   if (!isObj(v) || !isStr(v.name) || v.name === '') throw bad(`feature number ${index + 1} has no name.`);
   const name = v.name;
-  if (v.kind === 'numeric') return { name, kind: 'numeric' };
+  const typical = isStr(v.typical) ? { typical: v.typical } : {};
+  if (v.kind === 'numeric') return { name, kind: 'numeric', ...typical };
   if (v.kind === 'categorical') {
     if (!Array.isArray(v.categories) || !v.categories.every(isStr)) throw bad(`the list of values for the column "${name}" is missing.`);
-    return { name, kind: 'categorical', categories: [...(v.categories as string[])] };
+    return { name, kind: 'categorical', categories: [...(v.categories as string[])], ...typical };
   }
   throw bad(`the column "${name}" is neither numeric nor categorical.`);
 }
@@ -74,7 +76,24 @@ function parseSchema(v: unknown): Schema {
     if (seen.has(f.name)) throw bad(`the feature column "${f.name}" is listed more than once.`);
     seen.add(f.name);
   }
-  return { target: v.target, task, classLabels: [...(v.classLabels as string[])], features };
+  const reading = parseReading(v.reading);
+  return { target: v.target, task, classLabels: [...(v.classLabels as string[])], features, ...(reading ? { reading } : {}) };
+}
+
+const ORDERS: DateOrder[] = ['ymd', 'dmy', 'mdy'];
+
+/** Optional: files saved before dates and decimal commas were read have none. */
+function parseReading(v: unknown): Reading | null {
+  if (v === undefined) return null;
+  if (!isObj(v) || !Array.isArray(v.decimalComma) || !v.decimalComma.every(isStr) || !isObj(v.dates)) {
+    throw bad('the notes on how the columns are read are not valid.');
+  }
+  const dates: Reading['dates'] = {};
+  for (const [name, order] of Object.entries(v.dates)) {
+    if (!ORDERS.includes(order as DateOrder)) throw bad(`the date order of the column "${name}" is unknown.`);
+    dates[name] = order as DateOrder;
+  }
+  return { decimalComma: [...(v.decimalComma as string[])], dates };
 }
 
 function parseScores(v: unknown): Scores {
@@ -146,6 +165,13 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
     }
   }
   lines.push('', 'Missing values must be passed as NaN.');
+  const reading = m.schema.reading;
+  if (reading && reading.decimalComma.length > 0) {
+    lines.push('', `These columns were written with a decimal comma and read as ordinary numbers (3,5 is 3.5): ${reading.decimalComma.join(', ')}`);
+  }
+  for (const [name, order] of Object.entries(reading?.dates ?? {})) {
+    lines.push('', `The columns "${name} (year)", "(month)", "(day)" and "(weekday)" come from the date column "${name}", read as ${order.split('').join('-')} (y = year, m = month, d = day). Weekday: Monday = 1 … Sunday = 7.`);
+  }
   if (m.schema.task !== 'regression') {
     lines.push('', 'Class labels in index order:');
     m.schema.classLabels.forEach((c, i) => lines.push(`${i}: ${c}`));

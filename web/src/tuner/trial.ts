@@ -2,7 +2,7 @@ import { EngineError, type Booster, type Dataset, type Engine } from '../engine/
 import type { EngineName, Task } from '../types';
 import { takeRows, type Encoded } from '../data/encode';
 import type { Fold } from '../data/split';
-import { computeScores, type Scores } from './metrics';
+import { computeScores, holdoutCheck, type HoldoutCheck, type Scores } from './metrics';
 import { shouldPrune } from './pruner';
 import { engineParams, type Params } from './spaces';
 import type { FinishedTrial } from './tpe';
@@ -13,7 +13,7 @@ const DEFAULT_SEED = 42;
 /** Training time between yields to the event loop, so a stop message is seen promptly. */
 export const YIELD_INTERVAL_MS = 50;
 
-export interface TrialOutcome { params: Params; value: number; bestRound: number; curve: number[]; scores: Scores; state: 'done' | 'pruned' | 'cut'; }
+export interface TrialOutcome { params: Params; value: number; bestRound: number; curve: number[]; scores: Scores; check: HoldoutCheck; state: 'done' | 'pruned' | 'cut'; }
 export interface TrialControl {
   deadline: number;
   now(): number;
@@ -104,18 +104,23 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
         break;
       }
     }
-    return { params, value, bestRound, curve, scores: averageScores(data, boosters, bestRound, value), state };
+    return { params, value, bestRound, curve, ...averageScores(data, boosters, bestRound, value), state };
   } finally {
     for (const b of boosters) b.free();
   }
 }
 
-function averageScores(data: PreparedData, boosters: Booster[], bestRound: number, tuning: number): Scores {
+function averageScores(data: PreparedData, boosters: Booster[], bestRound: number, tuning: number): { scores: Scores; check: HoldoutCheck } {
   const sums: Record<string, number> = {};
   const counts: Record<string, number> = {};
+  const sets: { y: Float32Array; pred: Float64Array }[] = [];
+  let numOutputs = 1;
   data.folds.forEach((f, i) => {
     const b = boosters[i]!;
-    const s = computeScores(data.task, f.yValid, b.predict(f.valid, bestRound), b.numOutputs());
+    const pred = b.predict(f.valid, bestRound);
+    numOutputs = b.numOutputs();
+    sets.push({ y: f.yValid, pred });
+    const s = computeScores(data.task, f.yValid, pred, numOutputs);
     for (const [k, v] of Object.entries(s)) {
       if (v === undefined) continue;
       sums[k] = (sums[k] ?? 0) + v;
@@ -124,5 +129,5 @@ function averageScores(data: PreparedData, boosters: Booster[], bestRound: numbe
   });
   const out: Scores = { tuning };
   for (const k of Object.keys(sums) as (keyof Omit<Scores, 'tuning'>)[]) out[k] = sums[k]! / counts[k]!;
-  return out;
+  return { scores: out, check: holdoutCheck(data.task, sets, numOutputs) };
 }

@@ -117,6 +117,18 @@ function makeEngine(M: FasttreeModule): EngineHandle {
         freeAll(ptrs);
       }
     }
+    contrib(data: Dataset, numIteration = 0): Float64Array {
+      const ds = asDataset(data);
+      const n = ds.rows * this.numOutputs() * (ds.cols + 1);
+      const ptrs: number[] = [];
+      try {
+        const out = alloc(ptrs, n * 8);
+        check(M._ft_booster_contrib(this.live(), ds.live(), numIteration, out, n));
+        return M.HEAPF64.slice(out >>> 3, (out >>> 3) + n);
+      } finally {
+        freeAll(ptrs);
+      }
+    }
     importanceGain(cols: number): Float64Array {
       const ptrs: number[] = [];
       try {

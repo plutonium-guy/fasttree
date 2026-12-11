@@ -3,6 +3,49 @@ import type { Task } from '../types';
 export interface Scores { tuning: number; mae?: number; r2?: number; accuracy?: number; auc?: number; }
 
 /**
+ * The model's answers next to the true ones, on rows it did not train on. Numbers: a sample of
+ * (actual, predicted) pairs. Classes: `counts[actual][predicted]` over all those rows.
+ */
+export type HoldoutCheck =
+  | { kind: 'points'; actual: number[]; predicted: number[] }
+  | { kind: 'table'; counts: number[][] };
+
+/** Pairs kept for the picture; more would only overdraw. */
+export const CHECK_POINTS = 400;
+
+/** Builds the check from each validation set's true values and predictions (as `computeScores` takes them). */
+export function holdoutCheck(task: Task, sets: { y: Float32Array; pred: Float64Array }[], numOutputs: number): HoldoutCheck {
+  if (task === 'regression') {
+    let total = 0;
+    for (const s of sets) total += s.y.length;
+    const step = Math.max(1, Math.ceil(total / CHECK_POINTS));
+    const actual: number[] = [];
+    const predicted: number[] = [];
+    let i = 0;
+    for (const s of sets) {
+      for (let r = 0; r < s.y.length; r++, i++) {
+        if (i % step !== 0) continue;
+        actual.push(s.y[r]!);
+        predicted.push(s.pred[r]!);
+      }
+    }
+    return { kind: 'points', actual, predicted };
+  }
+  const k = task === 'binary' ? 2 : numOutputs;
+  const counts = Array.from({ length: k }, () => new Array<number>(k).fill(0));
+  for (const s of sets) {
+    for (let r = 0; r < s.y.length; r++) {
+      let best = 0;
+      if (task === 'binary') best = s.pred[r]! >= 0.5 ? 1 : 0;
+      else for (let c = 1; c < k; c++) if (s.pred[r * k + c]! > s.pred[r * k + best]!) best = c;
+      const row = counts[Math.round(s.y[r]!)];
+      if (row) row[best] = (row[best] ?? 0) + 1;
+    }
+  }
+  return { kind: 'table', counts };
+}
+
+/**
  * Display scores for one validation set. `pred` holds rows * numOutputs values:
  * the prediction for regression, P(class 1) for binary, class probabilities for multiclass.
  */

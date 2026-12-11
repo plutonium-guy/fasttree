@@ -1,5 +1,6 @@
 import type { Table } from './csv';
 import type { Task } from '../types';
+import { dateOrderOf } from './reading';
 export type { Task } from '../types';
 
 export type ColumnKind = 'numeric' | 'categorical' | 'skip';
@@ -11,6 +12,10 @@ export interface ColumnInfo {
   missing: number;
   /** At least 95% of the non-missing cells read as numbers, so the column may be used as one. */
   canBeNumber: boolean;
+  /** Set on a column made from a date column: that column's name. */
+  derivedFrom?: string;
+  /** The column's numbers are written with a decimal comma. */
+  decimalComma?: boolean;
 }
 
 const MISSING = new Set(['', 'na', 'n/a', 'nan', 'null', 'none']);
@@ -66,8 +71,6 @@ function profileNumeric(present: string[]): NumericProfile {
 /** Share of non-missing cells that must read as numbers for a column to count as numeric. */
 const NUMERIC_SHARE = 0.95;
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}([T ].*)?$/;
-
 export function detectColumns(t: Table): ColumnInfo[] {
   return t.headers.map((name, c) => {
     const cells = t.columns[c] ?? [];
@@ -79,13 +82,19 @@ export function detectColumns(t: Table): ColumnInfo[] {
     const canBeNumber = present.length > 0 && profile.numeric >= NUMERIC_SHARE * present.length;
     const mk = (kind: ColumnKind, reason: string, distinct = distinctText): ColumnInfo => ({
       name, kind, reason, distinct, missing, canBeNumber,
+      ...(t.raw?.[name] !== undefined ? { decimalComma: true } : {}),
     });
 
-    if (distinctText <= 1) return mk('skip', 'constant: it has a single value, so it cannot help predict anything');
+    const source = t.derived?.[name];
+    if (source !== undefined) {
+      const part: ColumnInfo = { ...mk('numeric', `taken from the date in “${source}”`), derivedFrom: source };
+      return distinctText <= 1 ? { ...part, kind: 'skip', reason: 'constant: every date has the same value here' } : part;
+    }
+    if (t.reading ? t.reading.dates[name] !== undefined : dateOrderOf(cells) !== null) {
+      return mk('skip', 'date: used through its year, month, day and weekday instead');
+    }
 
-    let dates = 0;
-    for (const s of present) if (DATE_RE.test(s)) dates++;
-    if (dates >= 0.9 * present.length) return mk('skip', 'date: dates are not used as features');
+    if (distinctText <= 1) return mk('skip', 'constant: it has a single value, so it cannot help predict anything');
 
     const { whole, texts } = profile;
     if (canBeNumber) {

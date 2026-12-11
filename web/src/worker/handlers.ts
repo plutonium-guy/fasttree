@@ -1,10 +1,14 @@
 import { CsvError, parseCsv, type Table } from '../data/csv';
+import { describeColumn } from '../data/describe';
 import { detectColumns, detectTask, sizeWarning } from '../data/detect';
 import { DataError, buildSchema, encodeTraining, type Schema } from '../data/encode';
 import { describeSplitError } from '../data/split';
 import { EngineError, isMemoryError, type Engine } from '../engine/types';
 import { ModelFileError, buildModelFile, parseModelFile, type ModelFile } from '../model/modelFile';
-import { predictTable } from '../model/predict';
+import { predictOne, predictTable } from '../model/predict';
+import { fileColumns, writtenCells } from '../data/reading';
+import { dataWarnings } from '../data/warnings';
+import { RemoteHelper, helperCount, type Helper, type HelperPort } from '../tuner/helper';
 import { tune, type TuneProgress } from '../tuner/tune';
 import type { Task } from '../types';
 import type { Request, Response } from './protocol';
@@ -16,6 +20,10 @@ export interface HandlerDeps {
   loadEngine(): Promise<Engine>;
   now(): number;
   yieldToEvents(): Promise<void>;
+  /** Starts one more worker for the search; absent where workers cannot start workers. */
+  createHelper?(): HelperPort;
+  /** Processor cores the browser reports. */
+  cores?: number;
   /** Tests only: replaces the effort's time budget. */
   budgetMs?: number;
 }
@@ -72,11 +80,16 @@ export class Handlers {
     try {
       switch (req.type) {
         case 'loadCsv': {
-          const t = await parseCsv(req.file);
+          const t = await parseCsv(req.file, req.hints);
           this.table = t;
+          const own = fileColumns(t);
+          const written = own.map((c) => writtenCells(t, c));
           const preview: string[][] = [];
-          for (let r = 0; r < Math.min(PREVIEW_ROWS, t.rows); r++) preview.push(t.columns.map((c) => c[r] ?? ''));
-          post({ type: 'csvLoaded', headers: t.headers, rows: t.rows, columns: detectColumns(t), warning: sizeWarning(t.rows, req.file.size), preview });
+          for (let r = 0; r < Math.min(PREVIEW_ROWS, t.rows); r++) preview.push(written.map((c) => c[r] ?? ''));
+          post({
+            type: 'csvLoaded', headers: own.map((c) => t.headers[c]!), rows: t.rows, columns: detectColumns(t),
+            warning: sizeWarning(t.rows, req.file.size), preview, reading: t.reading ?? { decimalComma: [], dates: {} },
+          });
           return;
         }
         case 'detectTask': {
@@ -84,19 +97,34 @@ export class Handlers {
           const i = t.headers.indexOf(req.target);
           const col = t.columns[i];
           if (i < 0 || !col) throw new RequestError(`The column "${req.target}" is not in the loaded CSV.`);
-          post({ type: 'taskDetected', detection: detectTask(col) });
+          const detection = detectTask(col);
+          post({ type: 'taskDetected', detection, warnings: dataWarnings(t, detectColumns(t), req.target, detection) });
+          return;
+        }
+        case 'describe': {
+          post({ type: 'described', id: req.id, summary: describeColumn(this.requireTable(), req.column, req.target, req.task) });
           return;
         }
         case 'train': {
           // Set synchronously, before any await, so a cancel that follows at once is seen.
           const run: Run = { phase: 'tuning', cancelled: false, discard: false };
           this.run = run;
+          const helpers: Helper[] = [];
           try {
             const t = this.requireTable();
             schema = buildSchema(t, req.target, req.task, req.features);
             const encoded = encodeTraining(t, schema);
             const engine = await this.engine();
-            const results = await tune(engine, encoded, req.task, numClassOf(req.task, schema), {
+            const numClass = numClassOf(req.task, schema);
+            const create = this.deps.createHelper;
+            if (create) {
+              const n = helperCount(this.deps.cores ?? 1, encoded.x.byteLength);
+              for (let i = 0; i < n; i++) {
+                helpers.push(new RemoteHelper(create(), { type: 'init', e: encoded, task: req.task, numClass, seed: SEED }));
+              }
+            }
+            const results = await tune(engine, encoded, req.task, numClass, {
+              helpers,
               effort: req.effort,
               seed: SEED,
               now: this.deps.now,
@@ -122,6 +150,7 @@ export class Handlers {
                 importance: s.features.map((f, i) => ({ name: f.name, gain: r.importance[i] ?? 0 })),
                 params: r.params,
                 rounds: r.rounds,
+                check: r.check,
               })),
               droppedRows: encoded.droppedRows,
               models: this.trained,
@@ -132,6 +161,7 @@ export class Handlers {
             if (e instanceof Error && e.message === 'cancelled') throw new Cancelled();
             throw e;
           } finally {
+            for (const h of helpers) h.dispose();
             this.run = null;
           }
           return;
@@ -139,17 +169,25 @@ export class Handlers {
         case 'loadModel': {
           const m = parseModelFile(req.text);
           this.loaded = m;
-          post({ type: 'modelLoaded', engine: m.engine, version: m.engineVersion, target: m.schema.target, features: m.schema.features.map((f) => f.name) });
+          post({ type: 'modelLoaded', engine: m.engine, version: m.engineVersion, target: m.schema.target, features: m.schema.features.map((f) => f.name), schema: m.schema });
+          return;
+        }
+        case 'restoreModels': {
+          this.trained = req.models;
+          return;
+        }
+        case 'predictOne': {
+          const m = this.modelFor(req.modelIndex);
+          const engine = await this.engine();
+          post({ type: 'predictedOne', id: req.id, answer: predictOne(engine, m, req.values) });
           return;
         }
         case 'predict': {
-          const m = req.modelIndex === 'loaded' ? this.loaded : this.trained[req.modelIndex];
-          if (!m) {
-            throw new RequestError(req.modelIndex === 'loaded' ? 'Load a model file first.' : 'There is no trained model with that number. Train models first.');
-          }
-          const t = await parseCsv(req.file);
+          const m = this.modelFor(req.modelIndex);
+          // Read the file the way the model's training file was read.
+          const t = await parseCsv(req.file, m.schema.reading ?? {}, true);
           const engine = await this.engine();
-          post({ type: 'predicted', result: predictTable(engine, m, t) });
+          post({ type: 'predicted', result: predictTable(engine, m, t, { reasons: req.reasons === true }) });
           return;
         }
       }
@@ -158,8 +196,18 @@ export class Handlers {
         post({ type: 'cancelled' });
         return;
       }
-      post(toErrorResponse(e, schema));
+      const r = toErrorResponse(e, schema);
+      // A failed side question (a graph, a row typed by hand) must not end whatever else is going on.
+      post(r.type === 'error' && !r.fatal && (req.type === 'predictOne' || req.type === 'describe') ? { ...r, aside: true } : r);
     }
+  }
+
+  private modelFor(index: number | 'loaded'): ModelFile {
+    const m = index === 'loaded' ? this.loaded : this.trained[index];
+    if (!m) {
+      throw new RequestError(index === 'loaded' ? 'Load a model file first.' : 'There is no trained model with that number. Train models first.');
+    }
+    return m;
   }
 
   private requireTable(): Table {

@@ -107,6 +107,7 @@ export class FakeEngine implements Engine {
         if (p) return p({ engine, fold, trial, numIteration, y: d.y, rows: d.rows, numOutputs });
         return new Float64Array(d.rows * numOutputs).fill(0.5);
       },
+      contrib: (data) => new Float64Array((data as FakeDataset).rows * numOutputs * ((data as FakeDataset).cols + 1)),
       importanceGain: (cols) => Float64Array.from({ length: cols }, (_, i) => i + 1),
       save: () => `fake:${engine}:rounds=${rec.rounds}`,
       free: () => {

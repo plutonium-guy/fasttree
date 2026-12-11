@@ -9,6 +9,7 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
   if (p.trial > 0) details.push(`Attempt ${p.trial.toLocaleString('en-US')}`);
   if (p.engine) details.push(`trying ${p.engine}`);
   if (p.best !== null) details.push(`best ${p.metric} so far ${p.best}`);
+  if (t.workers > 1) details.push(`using ${t.workers} processor cores`);
 
   let headline: string;
   if (t.stoppedIn !== null) headline = 'Stopping…';

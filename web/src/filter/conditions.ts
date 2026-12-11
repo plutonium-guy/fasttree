@@ -13,6 +13,8 @@ export interface FilterColumn {
   name: string;
   /** The column is compared as a number; otherwise as text. */
   numeric: boolean;
+  /** Its numbers are written with a decimal comma (`1.234,5`). */
+  decimalComma?: boolean;
 }
 
 export type Joiner = 'all' | 'any';
@@ -56,13 +58,18 @@ const EMPTY_WORDS = ['', 'na', 'n/a', 'nan', 'null', 'none'];
 const EMPTY_LIST = EMPTY_WORDS.map(literal).join(', ');
 
 /** How a text column of the raw table is read as a number: currency signs, grouping commas and % dropped. */
-export function numberExpr(name: string): string {
+export function numberExpr(name: string, decimalComma = false): string {
+  if (decimalComma) {
+    // Dots and spaces group thousands here; the comma is the decimal point.
+    return `TRY_CAST(replace(regexp_replace(${ident(name)}, '[$€£₹¥.%\\s]', '', 'g'), ',', '.') AS DOUBLE)`;
+  }
   return `TRY_CAST(regexp_replace(${ident(name)}, '[$€£₹¥,%\\s]', '', 'g') AS DOUBLE)`;
 }
 
 /** The number the person typed, or null when it is not one. Accepts the same decorations as the data. */
-export function typedNumber(value: string): number | null {
-  const cleaned = value.replace(/[$€£₹¥,%\s]/g, '');
+export function typedNumber(value: string, decimalComma = false): number | null {
+  // In a decimal-comma column the person types numbers the way the column writes them.
+  const cleaned = decimalComma ? value.replace(/[$€£₹¥.%\s]/g, '').replace(',', '.') : value.replace(/[$€£₹¥,%\s]/g, '');
   if (cleaned === '') return null;
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : null;
@@ -83,7 +90,7 @@ export function conditionSql(c: Condition, columns: FilterColumn[]): string | nu
   if (column.numeric) {
     if (c.op === 'empty') return `${id} IS NULL`;
     if (c.op === 'notEmpty') return `${id} IS NOT NULL`;
-    const n = typedNumber(c.value);
+    const n = typedNumber(c.value, column.decimalComma === true);
     if (n === null) return null;
     if (c.op === 'ne') return `(${id} IS NULL OR ${id} <> ${n})`;
     const cmp = COMPARE[c.op];

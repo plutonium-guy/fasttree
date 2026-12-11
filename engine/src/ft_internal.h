@@ -51,6 +51,8 @@ class Booster {
   virtual int NumOutputs() const = 0;
   // out_len has been checked against rows * NumOutputs().
   virtual void Predict(const Dataset& data, int num_iteration, double* out, int out_len) = 0;
+  // out_len has been checked against rows * NumOutputs() * (cols + 1).
+  virtual void Contrib(const Dataset& data, int num_iteration, double* out, int out_len) = 0;
   virtual void ImportanceGain(double* out, int cols) = 0;
   virtual const std::string& Save() = 0;
 };

@@ -22,7 +22,7 @@ import {
   topImportance,
   type AppliedFilter,
   type AppState,
-  type UiEvent,
+  type UiEvent, resultsAreStale, sessionToSave, activeSchema,
 } from '../../src/ui/state';
 import { BUDGETS } from '../../src/tuner/tune';
 import type { ColumnInfo, TaskDetection } from '../../src/data/detect';
@@ -43,13 +43,14 @@ const loaded = (): AppState =>
   run(
     initialState,
     { type: 'csvChosen', file: csvFile },
-    { type: 'csvLoaded', headers: COLUMNS.map((c) => c.name), rows: 600, columns: COLUMNS, warning: null, preview: [] },
+    { type: 'csvLoaded', headers: COLUMNS.map((c) => c.name), rows: 600, columns: COLUMNS, warning: null, preview: [], reading: { decimalComma: [], dates: {} } },
   );
 
 const regression: TaskDetection = { ok: true, task: 'regression', alternatives: [], classLabels: [] };
 const binaryNumeric: TaskDetection = { ok: true, task: 'binary', alternatives: ['regression'], classLabels: ['0', '1'] };
 
-const ready = (): AppState => run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: regression });
+const SCHEMA = { target: 'price', task: 'regression' as const, classLabels: [], features: [{ name: 'size', kind: 'numeric' as const }] };
+const ready = (): AppState => run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: regression, warnings: [] });
 
 const result = (engine: 'xgboost' | 'lightgbm', tuning: number): TrainedResult => ({
   engine,
@@ -106,7 +107,7 @@ describe('steps unlock in order', () => {
 
   it('keeps the size warning from csvLoaded', () => {
     const s = run(initialState, { type: 'csvChosen', file: csvFile }, {
-      type: 'csvLoaded', headers: ['a', 'b'], rows: 600_001, columns: [col('a', 'numeric'), col('b', 'numeric')], warning: 'big', preview: [],
+      type: 'csvLoaded', headers: ['a', 'b'], rows: 600_001, columns: [col('a', 'numeric'), col('b', 'numeric')], warning: 'big', preview: [], reading: { decimalComma: [], dates: {} },
     });
     expect(s.csv?.warning).toBe('big');
   });
@@ -152,9 +153,9 @@ describe('feature columns', () => {
     const kindsReady = (): AppState => run(
       initialState,
       { type: 'csvChosen', file: csvFile },
-      { type: 'csvLoaded', headers: KIND_COLUMNS.map((c) => c.name), rows: 600, columns: KIND_COLUMNS, warning: null, preview: [] },
+      { type: 'csvLoaded', headers: KIND_COLUMNS.map((c) => c.name), rows: 600, columns: KIND_COLUMNS, warning: null, preview: [], reading: { decimalComma: [], dates: {} } },
       { type: 'targetChosen', target: 'price' },
-      { type: 'taskDetected', detection: regression },
+      { type: 'taskDetected', detection: regression, warnings: [] },
     );
     const kindOf = (s: AppState, name: string) => featureChoices(s).find((f) => f.name === name)?.kind;
 
@@ -223,15 +224,15 @@ describe('task detection', () => {
   });
 
   it('sets the task to the detected one, replacing a task chosen by hand', () => {
-    let s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric });
+    let s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric, warnings: [] });
     s = reduce(s, { type: 'taskChosen', task: 'regression' });
     expect(s.task).toBe('regression');
-    s = run(s, { type: 'targetChosen', target: 'size' }, { type: 'taskDetected', detection: binaryNumeric });
+    s = run(s, { type: 'targetChosen', target: 'size' }, { type: 'taskDetected', detection: binaryNumeric, warnings: [] });
     expect(s.task).toBe('binary');
   });
 
   it('offers the detected task plus the alternatives', () => {
-    const s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric });
+    const s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric, warnings: [] });
     expect(taskOptions(s)).toEqual(['binary', 'regression']);
     expect(taskOptions(loaded())).toEqual([]);
   });
@@ -243,7 +244,7 @@ describe('task detection', () => {
 
   it('a failed detection shows its error and disables training', () => {
     const s = run(loaded(), { type: 'targetChosen', target: 'id' }, {
-      type: 'taskDetected', detection: { ok: false, error: 'only one value' },
+      type: 'taskDetected', detection: { ok: false, error: 'only one value' }, warnings: [],
     });
     expect(s.detection).toEqual({ ok: false, error: 'only one value' });
     expect(s.task).toBeNull();
@@ -253,9 +254,9 @@ describe('task detection', () => {
 
   it('with two quick target changes, waits for the last answer', () => {
     let s = run(loaded(), { type: 'targetChosen', target: 'size' }, { type: 'targetChosen', target: 'price' });
-    s = reduce(s, { type: 'taskDetected', detection: binaryNumeric });
+    s = reduce(s, { type: 'taskDetected', detection: binaryNumeric, warnings: [] });
     expect(canTrain(s)).toBe(false);
-    s = reduce(s, { type: 'taskDetected', detection: regression });
+    s = reduce(s, { type: 'taskDetected', detection: regression, warnings: [] });
     expect(s.task).toBe('regression');
     expect(canTrain(s)).toBe(true);
   });
@@ -442,7 +443,7 @@ describe('errors', () => {
 
   it('a fatal error also forgets trained and loaded models', () => {
     let s = run(ready(), { type: 'trainPressed' }, trained, { type: 'modelFileChosen', name: 'm.fasttree.json', text: '{}' }, {
-      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'],
+      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'], schema: SCHEMA,
     });
     s = reduce(s, { type: 'error', message: 'boom', fatal: true });
     expect(s.models).toEqual([]);
@@ -474,8 +475,8 @@ describe('predict', () => {
   it('loading a model file works on a fresh page and that model is used', () => {
     let s = reduce(initialState, { type: 'modelFileChosen', name: 'price-xgboost.fasttree.json', text: '{"a":1}' });
     expect(s.outbox).toEqual([{ type: 'loadModel', text: '{"a":1}' }]);
-    s = reduce(s, { type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size', 'city'] });
-    expect(s.loadedModel).toEqual({ fileName: 'price-xgboost.fasttree.json', engine: 'XGBoost 3.4.2', target: 'price', features: ['size', 'city'] });
+    s = reduce(s, { type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size', 'city'], schema: SCHEMA });
+    expect(s.loadedModel).toEqual({ fileName: 'price-xgboost.fasttree.json', engine: 'XGBoost 3.4.2', target: 'price', features: ['size', 'city'], schema: SCHEMA });
     expect(s.useLoaded).toBe(true);
     expect(canPredict(s)).toBe(true);
     s = reduce(s, { type: 'predictFileChosen', file: newCsv });
@@ -484,14 +485,14 @@ describe('predict', () => {
 
   it('can go back to the trained model after loading a file', () => {
     const s = run(ready(), { type: 'trainPressed' }, trained, { type: 'modelFileChosen', name: 'm', text: '{}' }, {
-      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'],
+      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'], schema: SCHEMA,
     }, { type: 'useTrainedModel' }, { type: 'predictFileChosen', file: newCsv });
     expect(s.outbox).toEqual([{ type: 'predict', modelIndex: 0, file: newCsv }]);
   });
 
   it('ignores switching back to the trained model while a prediction runs', () => {
     let s = run(ready(), { type: 'trainPressed' }, trained, { type: 'modelFileChosen', name: 'm', text: '{}' }, {
-      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'],
+      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'], schema: SCHEMA,
     }, { type: 'predictFileChosen', file: newCsv });
     expect(s.busy).toBe('predict');
     s = reduce(s, { type: 'useTrainedModel' });
@@ -505,7 +506,7 @@ describe('predict', () => {
 
   it('a new training switches predictions back to the newly trained model', () => {
     const s = run(initialState, { type: 'modelFileChosen', name: 'm', text: '{}' }, {
-      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'],
+      type: 'modelLoaded', engine: 'xgboost', version: '3.4.2', target: 'price', features: ['size'], schema: SCHEMA,
     });
     const after = run({ ...ready(), loadedModel: s.loadedModel, useLoaded: true }, { type: 'trainPressed' }, trained, {
       type: 'predictFileChosen', file: newCsv,
@@ -562,7 +563,7 @@ describe('display helpers', () => {
       ...trained,
       results: [{ ...result('lightgbm', 0.2), scores: { tuning: 0.2, accuracy: 0.9, auc: 0.95 } }],
     } as Response;
-    let s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric });
+    let s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric, warnings: [] });
     s = run(s, { type: 'trainPressed' }, cls);
     expect(leaderboard(s)[0]?.metric).toBe('Log loss');
     expect(leaderboard(s)[0]?.extras).toEqual([{ label: 'Accuracy', value: '0.9' }, { label: 'AUC', value: '0.95' }]);
@@ -592,7 +593,7 @@ describe('engine versions', () => {
 
   it('learns a version from a loaded model file', () => {
     const s = run(initialState, { type: 'modelFileChosen', name: 'm', text: '{}' }, {
-      type: 'modelLoaded', engine: 'lightgbm', version: '4.7.0', target: 'price', features: ['size'],
+      type: 'modelLoaded', engine: 'lightgbm', version: '4.7.0', target: 'price', features: ['size'], schema: SCHEMA,
     });
     expect(s.versions).toEqual({ lightgbm: '4.7.0' });
   });
@@ -608,7 +609,7 @@ describe('row filter', () => {
     total: 600,
   };
   const loadedAgain = (rows: number, columns = COLUMNS): Response => ({
-    type: 'csvLoaded', headers: columns.map((c) => c.name), rows, columns, warning: null, preview: [],
+    type: 'csvLoaded', headers: columns.map((c) => c.name), rows, columns, warning: null, preview: [], reading: { decimalComma: [], dates: {} },
   });
 
   it('remembers the chosen file as the source and starts without a filter', () => {
@@ -621,7 +622,7 @@ describe('row filter', () => {
   it('reads the kept rows while the data on screen stays, then shows the filter', () => {
     const before = run(ready(), { type: 'featureToggled', name: 'id', checked: true }, { type: 'kindChosen', name: 'size', kind: 'categorical' });
     const reading = run(before, { type: 'filterApplied', file: filtered, filter });
-    expect(reading.outbox).toEqual([{ type: 'loadCsv', file: filtered }]);
+    expect(reading.outbox).toEqual([{ type: 'loadCsv', file: filtered, hints: { decimalComma: [], dates: {} } }]);
     expect(reading.busy).toBe('csv');
     expect(reading.csv).toBe(before.csv);
     expect(reading.filter).toBeNull();
@@ -638,15 +639,15 @@ describe('row filter', () => {
     expect(after.detecting).toBe(1);
     expect(after.outbox).toEqual([{ type: 'detectTask', target: 'price' }]);
     expect(canTrain(after)).toBe(false);
-    expect(canTrain(run(after, { type: 'taskDetected', detection: regression }))).toBe(true);
+    expect(canTrain(run(after, { type: 'taskDetected', detection: regression, warnings: [] }))).toBe(true);
   });
 
   it('keeps the kind of prediction the person chose when it is still possible', () => {
-    const chosen = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric }, { type: 'taskChosen', task: 'regression' });
+    const chosen = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric, warnings: [] }, { type: 'taskChosen', task: 'regression' });
     const reloaded = run(chosen, { type: 'filterApplied', file: filtered, filter }, loadedAgain(150));
-    expect(run(reloaded, { type: 'taskDetected', detection: binaryNumeric }).task).toBe('regression');
+    expect(run(reloaded, { type: 'taskDetected', detection: binaryNumeric, warnings: [] }).task).toBe('regression');
     // Not possible any more: fall back to what was detected.
-    expect(run(reloaded, { type: 'taskDetected', detection: { ok: true, task: 'binary', alternatives: [], classLabels: ['0', '1'] } }).task).toBe('binary');
+    expect(run(reloaded, { type: 'taskDetected', detection: { ok: true, task: 'binary', alternatives: [], classLabels: ['0', '1'] }, warnings: [] }).task).toBe('binary');
   });
 
   it('drops a target the filtered file no longer has', () => {
@@ -658,9 +659,9 @@ describe('row filter', () => {
   });
 
   it('removing the filter reads the source again and clears it', () => {
-    const on = run(ready(), { type: 'filterApplied', file: filtered, filter }, loadedAgain(150), { type: 'taskDetected', detection: regression });
+    const on = run(ready(), { type: 'filterApplied', file: filtered, filter }, loadedAgain(150), { type: 'taskDetected', detection: regression, warnings: [] });
     const off = run(on, { type: 'filterApplied', file: csvFile, filter: null });
-    expect(off.outbox).toEqual([{ type: 'loadCsv', file: csvFile }]);
+    expect(off.outbox).toEqual([{ type: 'loadCsv', file: csvFile, hints: { decimalComma: [], dates: {} } }]);
     const s = run(off, loadedAgain(600));
     expect(s.filter).toBeNull();
     expect(rowsLabel(s)).toBe('600 rows');
@@ -679,12 +680,23 @@ describe('row filter', () => {
     expect(run(s, { type: 'csvChosen', file: csvFile }, loadedAgain(600)).target).toBeNull();
   });
 
-  it('forgets earlier results, and is ignored while busy, training or without data', () => {
+  it('keeps the earlier model, says it is out of date, and compares after training again', () => {
     const done = run(ready(), { type: 'trainPressed' }, trained);
     expect(done.results.length).toBeGreaterThan(0);
-    const s = run(done, { type: 'filterApplied', file: filtered, filter });
-    expect(s.results).toEqual([]);
-    expect(s.models).toEqual([]);
+    expect(done.trainedOn).toEqual({ rows: 600, filter: null });
+    expect(resultsAreStale(done)).toBe(false);
+    const s = run(done, { type: 'filterApplied', file: filtered, filter }, loadedAgain(150), { type: 'taskDetected', detection: regression, warnings: [] });
+    expect(s.results).toEqual(done.results);
+    expect(s.models).toEqual(done.models);
+    expect(resultsAreStale(s)).toBe(true);
+    const again = run(s, { type: 'trainPressed' });
+    expect(again.previous).toEqual({ quality: qualitySentence(done), rows: 600, filter: null });
+    const after = run(again, trained);
+    expect(after.trainedOn).toEqual({ rows: 150, filter: filter.summary });
+    expect(resultsAreStale(after)).toBe(false);
+  });
+
+  it('is ignored while busy, training or without data', () => {
 
     const training = run(ready(), { type: 'trainPressed' });
     expect(run(training, { type: 'filterApplied', file: filtered, filter }).outbox).toEqual([]);
@@ -724,10 +736,76 @@ describe('plain words', () => {
   });
 
   it('describes a category model by how often it was right', () => {
-    const s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric }, { type: 'trainPressed' }, {
+    const s = run(loaded(), { type: 'targetChosen', target: 'price' }, { type: 'taskDetected', detection: binaryNumeric, warnings: [] }, { type: 'trainPressed' }, {
       ...trained,
       results: [{ ...result('xgboost', 0.2), scores: { tuning: 0.2, accuracy: 0.9349, auc: 0.97 } }],
     } as Response);
     expect(qualitySentence(s)).toBe('On rows it had not seen, it got “price” right 93.5% of the time.');
+  });
+});
+
+describe('a row typed by hand', () => {
+  it('asks the worker, numbers the questions, and keeps only the latest answer', () => {
+    const done = run(ready(), { type: 'trainPressed' }, trained);
+    const a = run(done, { type: 'rowTyped', values: { size: '80' } });
+    expect(a.outbox).toEqual([{ type: 'predictOne', modelIndex: 0, values: { size: '80' }, id: 1 }]);
+    const b = run(a, { type: 'rowTyped', values: { size: '90' } });
+    expect(b.one.asked).toBe(2);
+    const answer = { task: 'regression' as const, prediction: '5', probability: null, reasons: [], unusable: [] };
+    expect(run(b, { type: 'predictedOne', id: 1, answer }).one.answer).toBeNull();
+    const got = run(b, { type: 'predictedOne', id: 2, answer });
+    expect(got.one).toEqual({ asked: 2, waiting: false, answer });
+  });
+
+  it('is not sent without a model or while training', () => {
+    expect(run(ready(), { type: 'rowTyped', values: {} }).outbox).toEqual([]);
+    expect(run(ready(), { type: 'trainPressed' }, { type: 'rowTyped', values: {} }).outbox).toEqual([]);
+  });
+});
+
+describe('keeping the session', () => {
+  it('saves what is on screen and puts it back after a reload', () => {
+    const done = run(ready(), { type: 'trainPressed' }, trained);
+    const saved = sessionToSave(done)!;
+    expect(saved.target).toBe('price');
+    expect(saved.models).toEqual(done.models);
+    expect(sessionToSave(run(ready(), { type: 'trainPressed' }))).toBeNull();
+    expect(sessionToSave(initialState)).toBeNull();
+
+    const back = reduce(initialState, { type: 'sessionRestored', saved });
+    expect(back.outbox).toEqual([
+      { type: 'loadCsv', file: saved.current, hints: saved.reading },
+      { type: 'restoreModels', models: saved.models },
+    ]);
+    expect(back.results).toEqual(done.results);
+    const shown = run(back, { type: 'csvLoaded', headers: COLUMNS.map((c) => c.name), rows: 600, columns: COLUMNS, warning: null, preview: [], reading: { decimalComma: [], dates: {} } }, { type: 'taskDetected', detection: regression, warnings: [] });
+    expect(shown.target).toBe('price');
+    expect(shown.task).toBe('regression');
+    expect(canPredict(shown)).toBe(true);
+    expect(activeSchema(shown)).toEqual(done.models[0]!.schema);
+  });
+
+  it('is ignored once a file is on screen, and start over forgets everything', () => {
+    const done = run(ready(), { type: 'trainPressed' }, trained);
+    const saved = sessionToSave(done)!;
+    expect(reduce(done, { type: 'sessionRestored', saved })).toEqual({ ...done, outbox: [] });
+    const fresh = reduce(done, { type: 'startOver' });
+    expect(fresh.csv).toBeNull();
+    expect(fresh.results).toEqual([]);
+    expect(fresh.outbox).toEqual([{ type: 'restoreModels', models: [] }]);
+  });
+});
+
+describe('files that need converting', () => {
+  it('shows reading, then takes the converted file, or reports the failure', () => {
+    const waiting = reduce(initialState, { type: 'importing', name: 'homes.xlsx', purpose: 'data' });
+    expect(waiting.busy).toBe('import');
+    expect(waiting.fileName).toBe('homes.xlsx');
+    const chosen = reduce(waiting, { type: 'csvChosen', file: csvFile });
+    expect(chosen.busy).toBe('csv');
+    expect(chosen.outbox).toEqual([{ type: 'loadCsv', file: csvFile }]);
+    const failed = reduce(waiting, { type: 'importFailed', message: 'no' });
+    expect(failed.busy).toBeNull();
+    expect(failed.error).toBe('no');
   });
 });

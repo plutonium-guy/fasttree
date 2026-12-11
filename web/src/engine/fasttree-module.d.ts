@@ -20,6 +20,7 @@ export interface FasttreeModule {
   _ft_booster_eval(b: number, out: number): number;
   _ft_booster_num_outputs(b: number, out: number): number;
   _ft_booster_predict(b: number, data: number, numIteration: number, out: number, outLen: number): number;
+  _ft_booster_contrib(b: number, data: number, numIteration: number, out: number, outLen: number): number;
   _ft_booster_importance_gain(b: number, out: number, cols: number): number;
   _ft_booster_save(b: number, out: number, outLen: number): number;
   _ft_booster_load(engine: number, buf: number, len: number, out: number): number;

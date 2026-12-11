@@ -1,10 +1,17 @@
 import Papa from 'papaparse';
 import { parseNumber } from './detect';
+import { applyReading, type Reading } from './reading';
 
 export interface Table {
   headers: string[];
   columns: string[][];
   rows: number;
+  /** How the columns were read; set by `parseCsv`. */
+  reading?: Reading;
+  /** Decimal-comma columns as written in the file, by column name. */
+  raw?: Record<string, string[]>;
+  /** Columns made from a date column: their name -> the date column's name. */
+  derived?: Record<string, string>;
 }
 
 export class CsvError extends Error {
@@ -33,7 +40,11 @@ function cleanHeaders(raw: string[]): string[] {
   });
 }
 
-export async function parseCsv(input: string | File): Promise<Table> {
+/**
+ * Reads CSV text into a table. `hints` forces how the named columns are read (see `Reading`);
+ * the other columns are decided from their own cells, unless `only` is set.
+ */
+export async function parseCsv(input: string | File, hints?: Partial<Reading>, only = false): Promise<Table> {
   let text = typeof input === 'string' ? input : await input.text();
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   // UTF-16 (Excel's "Unicode text") read as UTF-8 has a NUL after every ASCII character.
@@ -77,5 +88,7 @@ export async function parseCsv(input: string | File): Promise<Table> {
     const row = data[r + 1]!;
     for (let c = 0; c < columns.length; c++) columns[c]![r] = row[c]!;
   }
-  return { headers: cleanHeaders(first), columns, rows };
+  const table: Table = { headers: cleanHeaders(first), columns, rows };
+  applyReading(table, hints, only);
+  return table;
 }

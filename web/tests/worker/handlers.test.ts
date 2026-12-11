@@ -117,7 +117,7 @@ describe('Handlers: the full flow', () => {
     const lm = last(await send(h, { type: 'loadModel', text: JSON.stringify(t.models[1]) }));
     if (lm.type !== 'modelLoaded') throw new Error(JSON.stringify(lm));
     expect(lm).toEqual({
-      type: 'modelLoaded', engine: t.models[1]!.engine, version: t.models[1]!.engineVersion, target: 'label', features: ['a', 'b', 'city'],
+      type: 'modelLoaded', engine: t.models[1]!.engine, version: t.models[1]!.engineVersion, target: 'label', features: ['a', 'b', 'city'], schema: t.models[1]!.schema,
     });
 
     const pl = last(await send(h, { type: 'predict', modelIndex: 'loaded', file: csvFile(text) }));

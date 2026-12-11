@@ -19,3 +19,6 @@ web/scripts/.venv/
 # Playwright output
 web/test-results/
 web/playwright-report/
+
+# data files tried locally
+/train.csv

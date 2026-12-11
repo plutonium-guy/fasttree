@@ -1,9 +1,13 @@
 // Messages between the UI thread and the worker. Type-only imports: the UI thread
 // imports this file and must never pull in the WASM module.
+import type { ColumnSummary } from '../data/describe';
 import type { ColumnInfo, TaskDetection } from '../data/detect';
+import type { Schema } from '../data/encode';
+import type { Reading } from '../data/reading';
+import type { DataWarning } from '../data/warnings';
 import type { ModelFile } from '../model/modelFile';
-import type { PredictionResult } from '../model/predict';
-import type { Scores } from '../tuner/metrics';
+import type { OneAnswer, PredictionResult } from '../model/predict';
+import type { HoldoutCheck, Scores } from '../tuner/metrics';
 import type { Params } from '../tuner/spaces';
 import type { Effort, TuneProgress } from '../tuner/tune';
 import type { EngineName, Task } from '../types';
@@ -11,13 +15,21 @@ import type { EngineName, Task } from '../types';
 export type FeatureChoice = { name: string; kind: 'numeric' | 'categorical' };
 
 export type Request =
-  | { type: 'loadCsv'; file: File }
+  /** `hints` forces how the named columns are read: used for a filtered copy of a file already on screen. */
+  | { type: 'loadCsv'; file: File; hints?: Partial<Reading> }
   | { type: 'detectTask'; target: string }
+  /** Numbers for the pictures of one column, and of how it goes with `target`. `id` comes back with them. */
+  | { type: 'describe'; column: string; target: string | null; task: Task | null; id: number }
   | { type: 'train'; target: string; task: Task; features: FeatureChoice[]; effort: Effort }
   /** `phase` is the training phase the page showed when Stop was pressed. */
   | { type: 'cancel'; phase: 'tuning' | 'finishing' }
   | { type: 'loadModel'; text: string }
-  | { type: 'predict'; modelIndex: number | 'loaded'; file: File };
+  /** `reasons` adds a column saying what moved each answer most. */
+  | { type: 'predict'; modelIndex: number | 'loaded'; file: File; reasons?: boolean }
+  /** One row typed in by hand: a cell of text per feature name. `id` comes back with the answer. */
+  | { type: 'predictOne'; modelIndex: number | 'loaded'; values: Record<string, string>; id: number }
+  /** Puts back models trained earlier (kept by the page across a reload). No response. */
+  | { type: 'restoreModels'; models: ModelFile[] };
 
 /** One trained engine, best first. `importance` follows the schema's feature order (unsorted). */
 export interface TrainedResult {
@@ -28,16 +40,24 @@ export interface TrainedResult {
   importance: { name: string; gain: number }[];
   params: Params;
   rounds: number;
+  /** Its answers next to the true ones on rows it did not train on. Absent in results kept from an older version. */
+  check?: HoldoutCheck;
 }
 
 export type Response =
-  /** `preview` holds the first few rows, one array of cells per row, in header order. */
-  | { type: 'csvLoaded'; headers: string[]; rows: number; columns: ColumnInfo[]; warning: string | null; preview: string[][] }
-  | { type: 'taskDetected'; detection: TaskDetection }
+  /**
+   * `headers` are the file's own columns; `columns` also lists the ones made from dates.
+   * `preview` holds the first few rows, one array of cells per row, in header order.
+   */
+  | { type: 'csvLoaded'; headers: string[]; rows: number; columns: ColumnInfo[]; warning: string | null; preview: string[][]; reading: Reading }
+  | { type: 'taskDetected'; detection: TaskDetection; warnings: DataWarning[] }
+  | { type: 'described'; id: number; summary: ColumnSummary | null }
   | { type: 'progress'; progress: TuneProgress }
   | { type: 'trained'; results: TrainedResult[]; droppedRows: number; models: ModelFile[]; stoppedEarly?: boolean }
   /** Training was stopped before any model existed, or during the refit: nothing to show, nothing went wrong. */
   | { type: 'cancelled' }
-  | { type: 'modelLoaded'; engine: EngineName; version: string; target: string; features: string[] }
+  | { type: 'modelLoaded'; engine: EngineName; version: string; target: string; features: string[]; schema: Schema }
   | { type: 'predicted'; result: PredictionResult }
-  | { type: 'error'; message: string; fatal: boolean };
+  | { type: 'predictedOne'; id: number; answer: OneAnswer }
+  /** `aside`: the failed request was a side question; nothing else the page waits for is affected. */
+  | { type: 'error'; message: string; fatal: boolean; aside?: boolean };

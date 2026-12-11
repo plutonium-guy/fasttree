@@ -11,7 +11,7 @@ import {
   type Joiner,
   type Op,
 } from '../filter/conditions';
-import type { FilterSession } from '../filter/duck';
+import type { ColumnValues, FilterSession } from '../filter/duck';
 import type { Dispatch } from './App';
 import type { AppState } from './state';
 
@@ -41,7 +41,10 @@ export function FilterPanel({ state, dispatch }: { state: AppState; dispatch: Di
     if (!open || !source || !state.csv) return;
     let stale = false;
     setLoad({ status: 'loading' });
-    const columns: FilterColumn[] = state.csv.columns.map((c) => ({ name: c.name, numeric: c.canBeNumber }));
+    // Only the file's own columns: the ones made from dates are not in the file.
+    const columns: FilterColumn[] = state.csv.columns
+      .filter((c) => c.derivedFrom === undefined)
+      .map((c) => ({ name: c.name, numeric: c.canBeNumber, ...(c.decimalComma ? { decimalComma: true } : {}) }));
     import('../filter/duck')
       .then((m) => m.openFilter(source, columns))
       .then(
@@ -63,6 +66,23 @@ export function FilterPanel({ state, dispatch }: { state: AppState; dispatch: Di
 
   const session = load.status === 'ready' ? load.session : null;
   const columns = session?.columns ?? [];
+
+  // What each column in use holds, so the value box can offer real values.
+  const [values, setValues] = useState<Record<string, ColumnValues>>({});
+  const inUse = conditions.map((c) => c.column).join('\n');
+  useEffect(() => {
+    if (!session) return;
+    let stale = false;
+    for (const name of new Set(inUse.split('\n'))) {
+      if (name === '') continue;
+      void session.values(name).then((v) => {
+        if (!stale) setValues((all) => (all[name] ? all : { ...all, [name]: v }));
+      });
+    }
+    return () => {
+      stale = true;
+    };
+  }, [session, inUse]);
   const where = custom !== null ? custom.trim() || null : whereSql(conditions, columns, joiner);
 
   // Count the rows the filter keeps, a moment after the person stops typing.
@@ -170,6 +190,9 @@ export function FilterPanel({ state, dispatch }: { state: AppState; dispatch: Di
                       const column = columns.find((x) => x.name === c.column);
                       const ops = column ? opsFor(column) : [];
                       const kind = column?.numeric ? 'number' : 'text';
+                      const holds = values[c.column];
+                      const range = holds && holds.min !== null && holds.max !== null ? `${holds.min.toLocaleString('en-US')} to ${holds.max.toLocaleString('en-US')}` : null;
+                      const listId = `filter-values-${i}`;
                       return (
                         <li key={i} class="condition" data-testid="condition">
                           <select aria-label="Column" data-testid="condition-column" value={c.column} onChange={(e) => update(i, { column: e.currentTarget.value })}>
@@ -192,11 +215,21 @@ export function FilterPanel({ state, dispatch }: { state: AppState; dispatch: Di
                               aria-label="Value"
                               data-testid="condition-value"
                               inputMode={column?.numeric ? 'decimal' : 'text'}
-                              placeholder={column?.numeric ? 'a number' : 'some text'}
+                              placeholder={column?.numeric ? (range ?? 'a number') : 'some text'}
+                              title={column?.numeric && range ? `This column goes from ${range}` : undefined}
+                              list={!column?.numeric && holds && holds.common.length > 0 ? listId : undefined}
                               value={c.value}
                               onInput={(e) => update(i, { value: e.currentTarget.value })}
                             />
                           )}
+                          {needsValue(c.op) && !column?.numeric && holds && holds.common.length > 0 && (
+                            <datalist id={listId} data-testid="condition-values">
+                              {holds.common.map((v) => (
+                                <option key={v} value={v} />
+                              ))}
+                            </datalist>
+                          )}
+                          {needsValue(c.op) && column?.numeric && range && <span class="hint condition-range">goes from {range}</span>}
                           {conditions.length > 1 && (
                             <button
                               type="button"
@@ -241,7 +274,7 @@ export function FilterPanel({ state, dispatch }: { state: AppState; dispatch: Di
                   />
                   <p class="hint">
                     Column names go in double quotes, text in single quotes. Columns that hold numbers compare as
-                    numbers. This runs in DuckDB, inside this tab.
+                    numbers; text matches whatever its capitals. This runs in DuckDB, inside this tab.
                   </p>
                   <p class="filter-more">
                     <button type="button" class="link-button" onClick={() => setCustom(null)}>

@@ -1,5 +1,8 @@
 import type { ComponentChildren } from 'preact';
+import { useState } from 'preact/hooks';
 import type { Dispatch } from './App';
+import { DATA_ACCEPT, chooseFile } from './open';
+import { TryOne } from './TryOne';
 import { downloadText } from './download';
 import { canPredict, canUseTrainedModel, leaderboard, type AppState } from './state';
 import { DropZone, FilePicker } from './UploadStep';
@@ -10,7 +13,8 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
   const loaded = state.loadedModel;
   const p = state.prediction;
   const disabled = !canPredict(state);
-  const choose = (file: File) => dispatch({ type: 'predictFileChosen', file });
+  const [reasons, setReasons] = useState(false);
+  const choose = (file: File) => void chooseFile(dispatch, file, 'predict', reasons);
 
   let using: ComponentChildren;
   if (state.useLoaded && loaded) {
@@ -31,24 +35,32 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
   } else {
     const target = state.models[0]?.schema.target;
     using = target
-      ? `Give it a CSV with the same columns. “${target}” can be missing or empty; the page adds its predictions as a new column.`
-      : 'Give it a CSV with the same columns; the page adds its predictions as a new column.';
+      ? `Give it a file with the same columns. “${target}” can be missing or empty; the page adds its predictions as a new column.`
+      : 'Give it a file with the same columns; the page adds its predictions as a new column.';
   }
 
   return (
     <section class="card" aria-labelledby="step-predict">
-      <h2 id="step-predict">Predict new rows</h2>
+      <h2 id="step-predict">Use the model</h2>
+      <TryOne state={state} dispatch={dispatch} />
+
+      <h3>Predict a whole file</h3>
       <p class="hint predict-using">{using}</p>
 
       <DropZone disabled={disabled} onFile={choose} class="predict-drop">
-        <FilePicker id="predict-input" testId="predict-input" disabled={disabled} onFile={choose} class="button primary">
-          Choose a CSV with new rows
+        <FilePicker id="predict-input" testId="predict-input" accept={DATA_ACCEPT} disabled={disabled} onFile={choose} class="button primary">
+          Choose a file with new rows
         </FilePicker>
         <span class="hint">or drag one here</span>
       </DropZone>
+      <p class="reasons-choice">
+        <input id="reasons-toggle" type="checkbox" data-testid="reasons-toggle" checked={reasons} onChange={(e) => setReasons(e.currentTarget.checked)} />
+        <label for="reasons-toggle">Also add a “why” column: the three columns that moved each answer most</label>
+      </p>
 
       <div aria-live="polite">
         {state.busy === 'predict' && <p class="status">Predicting…</p>}
+        {state.busy === 'import' && <p class="status">Reading the file…</p>}
         {p && (
           <div class="prediction">
             <p class="status">

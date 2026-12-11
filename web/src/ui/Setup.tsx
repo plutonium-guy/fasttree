@@ -1,6 +1,7 @@
 import type { Effort } from '../tuner/tune';
 import type { Task } from '../types';
 import type { Dispatch } from './App';
+import { DataCharts } from './DataCharts';
 import { FilterPanel } from './FilterPanel';
 import { canTrain, featureChoices, featureKind, taskOptions, type AppState, type FeatureKind } from './state';
 
@@ -125,6 +126,32 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
           </p>
         )}
       </div>
+      {state.warnings.length > 0 && state.detecting === 0 && (
+        <div class="data-warnings" data-testid="data-warnings">
+          <h3>Worth a look before training</h3>
+          <ul>
+            {state.warnings.map((w) => (
+              <li key={`${w.kind}:${w.column ?? ''}`} data-kind={w.kind}>
+                {w.text}{' '}
+                {w.column !== undefined &&
+                  (state.checked[w.column] === true ? (
+                    <button
+                      type="button"
+                      class="link-button"
+                      data-testid={`leave-out-${w.column}`}
+                      disabled={locked}
+                      onClick={() => dispatch({ type: 'featureToggled', name: w.column!, checked: false })}
+                    >
+                      Leave “{w.column}” out
+                    </button>
+                  ) : (
+                    <em>Left out.</em>
+                  ))}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {options.length > 1 && (
         <div class="field-row field-quiet">
           <label for="task-select">Not right? Predict it as</label>
@@ -153,6 +180,13 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
         </span>
       </div>
 
+      <details class="fold" open>
+        <summary data-testid="charts-toggle">Graphs of your data</summary>
+        <div class="fold-body">
+          <DataCharts state={state} dispatch={dispatch} />
+        </div>
+      </details>
+
       <FilterPanel key={state.source ? `${state.source.name}:${state.source.size}:${state.source.lastModified}` : 'none'} state={state} dispatch={dispatch} />
 
       <details class="fold">
@@ -167,7 +201,8 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
           <h3 id="step-features">Columns it learns from</h3>
           <p class="hint">
             Untick anything that could not help, or that would not be known at the time of a real prediction. Columns
-            that look like IDs, dates or one repeated value start unticked.
+            that look like IDs or one repeated value start unticked. A date is used through its year, month, day and
+            weekday.
           </p>
           <fieldset class="columns" aria-labelledby="step-features" disabled={locked}>
             {csv.columns
@@ -197,7 +232,7 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
                       <option value="numeric">a number</option>
                       <option value="categorical">a category</option>
                     </select>
-                    {c.kind === 'skip' && <p class="column-reason">{c.reason}</p>}
+                    {(c.kind === 'skip' || c.derivedFrom !== undefined) && <p class="column-reason">{c.reason}</p>}
                   </div>
                 );
               })}

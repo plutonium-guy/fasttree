@@ -7,7 +7,7 @@ import { loadEngine } from '../../src/engine/engine';
 import type { EngineHandle } from '../../src/engine/engine';
 import { buildModelFile } from '../../src/model/modelFile';
 import type { ModelFile } from '../../src/model/modelFile';
-import { formatProbability, formatValue, predictTable } from '../../src/model/predict';
+import { formatProbability, formatValue, predictOne, predictTable } from '../../src/model/predict';
 import { DEFAULTS, engineParams } from '../../src/tuner/spaces';
 import type { EngineName, Task } from '../../src/types';
 
@@ -55,7 +55,7 @@ async function trainModel(name: EngineName, task: Task): Promise<ModelFile> {
   try {
     for (let i = 0; i < 20; i++) b.update();
     return buildModelFile(
-      { engine: name, version: engine.version(name), params: DEFAULTS[name], rounds: 20, scores: { tuning: 0 }, trials: 1, modelText: b.save(), importance: [] },
+      { engine: name, version: engine.version(name), params: DEFAULTS[name], rounds: 20, scores: { tuning: 0 }, check: { kind: 'points', actual: [], predicted: [] }, trials: 1, modelText: b.save(), importance: [] },
       schema, '2026-12-11T00:00:00.000Z',
     );
   } finally {
@@ -183,5 +183,79 @@ describe('number formatting', () => {
   it('writes probabilities with 6 significant digits', () => {
     expect(formatProbability(0.123456789)).toBe('0.123457');
     expect(formatProbability(1)).toBe('1');
+  });
+});
+
+describe.each(['xgboost', 'lightgbm'] as EngineName[])('reasons: %s', (name) => {
+  it('one row by hand: the same answer as the file, with reasons that add up', async () => {
+    const m = await trainModel(name, 'regression');
+    const one = predictOne(engine, m, { a: '0.9', b: '0.8', city: 'Rome' });
+    const file = parse(predictTable(engine, m, await parseCsv(NEW)).csv);
+    expect(one.prediction).toBe(file[1]![4]);
+    expect(one.probability).toBeNull();
+    expect(one.reasons.map((r) => r.name).sort()).toEqual(['a', 'b', 'city']);
+    // Largest effect first; "a" has twice the weight of "b" in the data, and 0.9 is far from the middle.
+    expect(Math.abs(one.reasons[0]!.amount)).toBeGreaterThanOrEqual(Math.abs(one.reasons[1]!.amount));
+    expect(one.reasons.find((r) => r.name === 'a')!.amount).toBeGreaterThan(0);
+    // The amounts and the base value add up to the prediction: check through a second row.
+    const low = predictOne(engine, m, { a: '0.1', b: '0.8', city: 'Rome' });
+    const diff = Number(one.prediction) - Number(low.prediction);
+    const sum = (o: typeof one) => o.reasons.reduce((s, r) => s + r.amount, 0);
+    expect(sum(one) - sum(low)).toBeCloseTo(diff, 3);
+  });
+
+  it('classes: reasons point to the answer given, and unusable values are named', async () => {
+    const m = await trainModel(name, 'binary');
+    const yes = predictOne(engine, m, { a: '0.95', b: '0.9', city: 'Kyiv' });
+    expect(yes.prediction).toBe('yes');
+    expect(yes.probability).toBeGreaterThan(0.5);
+    expect(yes.reasons.find((r) => r.name === 'a')!.amount).toBeGreaterThan(0);
+    const no = predictOne(engine, m, { a: '0.02', b: '0.05', city: 'Oslo' });
+    expect(no.prediction).toBe('no');
+    expect(no.probability).toBeGreaterThan(0.5);
+    expect(no.reasons.find((r) => r.name === 'a')!.amount).toBeGreaterThan(0); // low "a" points to "no"
+    const odd = predictOne(engine, m, { a: 'lots', b: '', city: 'Paris' });
+    expect(odd.unusable.sort()).toEqual(['a', 'city']);
+
+    const multi = await trainModel(name, 'multiclass');
+    const high = predictOne(engine, multi, { a: '0.95', b: '0.9', city: 'Kyiv' });
+    expect(high.prediction).toBe('high');
+    expect(high.reasons.find((r) => r.name === 'a')!.amount).toBeGreaterThan(0);
+  });
+
+  it('a file can get a "why" column', async () => {
+    const reg = parse(predictTable(engine, await trainModel(name, 'regression'), await parseCsv(NEW), { reasons: true }).csv);
+    expect(reg[0]).toEqual(['a', 'b', 'city', 'note', 'prediction', 'why']);
+    expect(reg[1]![5]).toMatch(/^a \+\d/);
+    const bin = parse(predictTable(engine, await trainModel(name, 'binary'), await parseCsv(NEW), { reasons: true }).csv);
+    expect(bin[0]).toEqual(['a', 'b', 'city', 'note', 'prediction', 'probability', 'why']);
+    expect(bin[1]![6]).toMatch(/\((for|against)\)/);
+  });
+});
+
+describe('files read through the model', () => {
+  it('leaves date parts out of the result and writes decimal-comma cells as they were', async () => {
+    const lines = ['when;size;y'];
+    for (let i = 0; i < 60; i++) lines.push(`${String((i % 28) + 1).padStart(2, '0')}/0${(i % 9) + 1}/2024;${i},5;${i * 2}`);
+    const t = await parseCsv(lines.join('\n'));
+    const schema = buildSchema(t, 'y', 'regression', [{ name: 'when (month)', kind: 'numeric' }, { name: 'size', kind: 'numeric' }]);
+    const e = encodeTraining(t, schema);
+    const ds = engine.createDataset('lightgbm', e.x, e.rows, e.cols, e.y, e.catIdx);
+    const b = engine.createBooster('lightgbm', ds, engineParams('lightgbm', 'regression', 1, { ...DEFAULTS.lightgbm, min_data_in_leaf: 2 }, 42));
+    for (let i = 0; i < 30; i++) b.update();
+    const m = buildModelFile(
+      { engine: 'lightgbm', version: 'x', params: DEFAULTS.lightgbm, rounds: 30, scores: { tuning: 0 }, check: { kind: 'points', actual: [], predicted: [] }, trials: 1, modelText: b.save(), importance: [] },
+      schema, '2026-12-11T00:00:00.000Z',
+    );
+    b.free();
+    ds.free();
+    const res = predictTable(engine, m, await parseCsv('when;size\n05/03/2024;"1,234"\n06/03/2024;50,5\n', m.schema.reading));
+    const rows = Papa.parse<string[]>(res.csv, { skipEmptyLines: true }).data;
+    expect(rows[0]).toEqual(['when', 'size', 'prediction']);
+    expect(rows[1]!.slice(0, 2)).toEqual(['05/03/2024', '1,234']);
+    expect(res.unparsedNumbers).toBe(0);
+    // "1,234" is one and a bit here (as in training), not one thousand: near the low end of y.
+    expect(Number(rows[1]![2])).toBeLessThan(20);
+    expect(Number(rows[2]![2])).toBeGreaterThan(80);
   });
 });

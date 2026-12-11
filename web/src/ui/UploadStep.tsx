@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { Dispatch } from './App';
+import { DATA_ACCEPT, chooseFile } from './open';
 import { sampleFile } from './sample';
 import { rowsLabel, type AppState } from './state';
 
@@ -15,7 +16,7 @@ interface FilePickerProps {
 }
 
 /** A file input drawn as a button: the input itself is hidden from sight but still takes keyboard focus. */
-export function FilePicker({ id, testId, disabled, accept = '.csv,text/csv,text/plain', onFile, class: cls = 'button', children }: FilePickerProps) {
+export function FilePicker({ id, testId, disabled, accept = DATA_ACCEPT, onFile, class: cls = 'button', children }: FilePickerProps) {
   return (
     <span class={`file-picker${disabled ? ' is-disabled' : ''}`}>
       <input
@@ -107,21 +108,21 @@ function Idea() {
 
 /** The first screen: nothing loaded yet. */
 export function Start({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
-  const reading = state.busy === 'csv';
+  const reading = state.busy === 'csv' || state.busy === 'import';
   const disabled = state.busy !== null || state.training !== null;
-  const choose = (file: File) => dispatch({ type: 'csvChosen', file });
+  const choose = (file: File) => void chooseFile(dispatch, file, 'data');
   return (
     <section class="start" aria-labelledby="start-title">
       <div class="start-words">
         <h1 id="start-title">Predict any column of your spreadsheet.</h1>
         <p class="lead">
-          Give this page a CSV file and click the column you want predicted. It trains a model for you, with no code,
+          Give this page a CSV or Excel file and click the column you want predicted. It trains a model for you, with no code,
           and your data never leaves this computer.
         </p>
       </div>
       <DropZone disabled={disabled} onFile={choose} class="start-drop">
         <FilePicker id="csv-input" testId="csv-input" disabled={disabled} onFile={choose} class="button primary big">
-          Choose a CSV file
+          Choose a CSV or Excel file
         </FilePicker>
         <p class="hint">or drag one onto this box</p>
         <p class="start-alt">
@@ -136,15 +137,15 @@ export function Start({ state, dispatch }: { state: AppState; dispatch: Dispatch
       </DropZone>
       <Idea />
       <p class="hint start-note">
-        A CSV is a spreadsheet saved as plain text, with the column names in the first row. Excel, Numbers and Google
-        Sheets can all save one.
+        The first row must hold the column names. Excel files (.xlsx) use their first sheet; CSV and Parquet files
+        work too.
       </p>
     </section>
   );
 }
 
 /** One line about the loaded file, with a way to swap it. */
-export function DataBar({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
+export function DataBar({ state, dispatch, kept }: { state: AppState; dispatch: Dispatch; kept: boolean }) {
   const csv = state.csv;
   if (!csv) return null;
   const disabled = state.busy !== null || state.training !== null;
@@ -155,17 +156,25 @@ export function DataBar({ state, dispatch }: { state: AppState; dispatch: Dispat
         <span>
           {rowsLabel(state)}, {csv.headers.length.toLocaleString('en-US')} columns
         </span>
-        {state.busy === 'csv' && <span class="hint">Reading…</span>}
+        {(state.busy === 'csv' || state.busy === 'import') && <span class="hint">Reading…</span>}
       </p>
       <FilePicker
         id="csv-input"
         testId="csv-input"
         disabled={disabled}
-        onFile={(file) => dispatch({ type: 'csvChosen', file })}
+        onFile={(file) => void chooseFile(dispatch, file, 'data')}
         class="button small"
       >
         Use another file
       </FilePicker>
+      <button type="button" class="small" data-testid="start-over" disabled={disabled} onClick={() => dispatch({ type: 'startOver' })}>
+        Start over
+      </button>
+      {kept && (
+        <p class="hint data-bar-note" data-testid="kept-note">
+          Kept in this browser, so closing or reloading the page does not lose it. “Start over” forgets it.
+        </p>
+      )}
       {csv.warning && <p class="warning">{csv.warning}</p>}
     </section>
   );

@@ -1,9 +1,13 @@
 // The page's state and the pure reducer that drives it. Requests for the worker are not sent
 // from here: each transition lists them in `outbox`, and App sends them.
+import type { ColumnSummary } from '../data/describe';
 import type { ColumnInfo, TaskDetection } from '../data/detect';
+import type { Schema } from '../data/encode';
+import type { Reading } from '../data/reading';
+import type { DataWarning } from '../data/warnings';
 import type { Condition, Joiner } from '../filter/conditions';
 import type { ModelFile } from '../model/modelFile';
-import type { PredictionResult } from '../model/predict';
+import type { OneAnswer, PredictionResult } from '../model/predict';
 import { BUDGETS, type Effort } from '../tuner/tune';
 import type { EngineName, Task } from '../types';
 import type { FeatureChoice, Request, Response, TrainedResult } from '../worker/protocol';
@@ -13,9 +17,14 @@ export const BUDGET_MS: Record<Effort, number> = BUDGETS;
 
 export type UiEvent =
   | { type: 'csvChosen'; file: File }
+  /** An Excel or Parquet file is being turned into CSV; `csvChosen` or `predictFileChosen` follows, or `importFailed`. */
+  | { type: 'importing'; name: string; purpose: 'data' | 'predict' }
+  | { type: 'importFailed'; message: string }
   /** `file` holds the rows the filter kept; a null `filter` means all rows of the chosen file again. */
   | { type: 'filterApplied'; file: File; filter: AppliedFilter | null }
   | { type: 'targetChosen'; target: string }
+  /** Show the pictures of this column. */
+  | { type: 'lookAt'; column: string }
   | { type: 'taskChosen'; task: Task }
   | { type: 'featureToggled'; name: string; checked: boolean }
   | { type: 'kindChosen'; name: string; kind: FeatureKind }
@@ -26,7 +35,13 @@ export type UiEvent =
   /** The browser could not read the chosen model file. */
   | { type: 'modelFileUnreadable' }
   | { type: 'useTrainedModel' }
-  | { type: 'predictFileChosen'; file: File }
+  | { type: 'predictFileChosen'; file: File; reasons?: boolean }
+  /** A row typed in by hand: text per feature name. */
+  | { type: 'rowTyped'; values: Record<string, string> }
+  /** What was kept in this browser from an earlier visit. */
+  | { type: 'sessionRestored'; saved: SavedSession }
+  /** Forget the data and the models, here and in the browser's storage. */
+  | { type: 'startOver' }
   | { type: 'dismissError' };
 
 export type FeatureKind = FeatureChoice['kind'];
@@ -51,8 +66,34 @@ interface Restore {
   kinds: Record<string, FeatureKind>;
 }
 
+/** What the data on screen was when the model on screen was trained. */
+export interface TrainedOn { rows: number; filter: string | null }
+
+/** The result before the latest training, to compare with. */
+export interface Previous { quality: string; rows: number; filter: string | null }
+
+/** Everything needed to carry on after the page is reloaded. Kept only in this browser. */
+export interface SavedSession {
+  fileName: string;
+  /** The file as chosen, and the rows in use (the same file unless a filter is on). */
+  source: File;
+  current: File;
+  filter: AppliedFilter | null;
+  reading: Reading;
+  target: string | null;
+  task: Task | null;
+  checked: Record<string, boolean>;
+  kinds: Record<string, FeatureKind>;
+  effort: Effort;
+  results: TrainedResult[];
+  models: ModelFile[];
+  resultTask: Task | null;
+  droppedRows: number;
+  trainedOn: TrainedOn | null;
+}
+
 /** A one-shot worker job the page waits for. Training is tracked separately in `training`. */
-export type Busy = 'csv' | 'model' | 'predict' | null;
+export type Busy = 'csv' | 'model' | 'predict' | 'import' | null;
 
 export interface Training {
   effort: Effort;
@@ -62,18 +103,22 @@ export interface Training {
   engine: EngineName | null;
   best: number | null;
   msLeft: number;
+  /** Workers training at once. */
+  workers: number;
   /** The phase in which Stop was last pressed, or null. */
   stoppedIn: 'tuning' | 'finishing' | null;
 }
 
-export interface LoadedModel { fileName: string; engine: string; target: string; features: string[] }
+export interface LoadedModel { fileName: string; engine: string; target: string; features: string[]; schema: Schema }
 
 export interface AppState {
   busy: Busy;
   fileName: string | null;
-  csv: { headers: string[]; rows: number; columns: ColumnInfo[]; warning: string | null; preview: string[][] } | null;
+  csv: { headers: string[]; rows: number; columns: ColumnInfo[]; warning: string | null; preview: string[][]; reading: Reading } | null;
   /** The file as the person chose it, before any filter. */
   source: File | null;
+  /** The rows in use: `source`, or the rows a filter kept. */
+  current: File | null;
   filter: AppliedFilter | null;
   /** Set while a filtered file is being read. */
   pending: { filter: AppliedFilter | null; restore: Restore } | null;
@@ -83,6 +128,8 @@ export interface AppState {
   /** Detection requests sent and not yet answered. */
   detecting: number;
   detection: TaskDetection | null;
+  /** Things about the data worth a look before training, for the chosen target. */
+  warnings: DataWarning[];
   task: Task | null;
   /** Checkbox state per column name; the target's own entry is ignored while it is the target. */
   checked: Record<string, boolean>;
@@ -94,6 +141,12 @@ export interface AppState {
   models: ModelFile[];
   resultTask: Task | null;
   droppedRows: number;
+  trainedOn: TrainedOn | null;
+  previous: Previous | null;
+  /** The answer for the row typed in by hand; `asked` counts the questions sent. */
+  one: { asked: number; waiting: boolean; answer: OneAnswer | null };
+  /** The column whose pictures are shown; `asked` counts the questions sent. */
+  look: { column: string | null; asked: number; summary: ColumnSummary | null };
   /** Shown after a run ends without an error, e.g. when it was stopped. */
   notice: string | null;
   pendingModelName: string | null;
@@ -112,12 +165,14 @@ export const initialState: AppState = {
   fileName: null,
   csv: null,
   source: null,
+  current: null,
   filter: null,
   pending: null,
   wantTask: null,
   target: null,
   detecting: 0,
   detection: null,
+  warnings: [],
   task: null,
   checked: {},
   kinds: {},
@@ -127,6 +182,10 @@ export const initialState: AppState = {
   models: [],
   resultTask: null,
   droppedRows: 0,
+  trainedOn: null,
+  previous: null,
+  one: { asked: 0, waiting: false, answer: null },
+  look: { column: null, asked: 0, summary: null },
   notice: null,
   pendingModelName: null,
   loadedModel: null,
@@ -293,8 +352,8 @@ function onResponse(s: AppState, r: Response): AppState {
     case 'csvLoaded': {
       const checked: Record<string, boolean> = {};
       for (const c of r.columns) checked[c.name] = c.kind !== 'skip';
-      const csv = { headers: r.headers, rows: r.rows, columns: r.columns, warning: r.warning, preview: r.preview };
-      const base = { ...s, busy: null, csv, target: null, detecting: 0, detection: null, task: null, wantTask: null, pending: null };
+      const csv = { headers: r.headers, rows: r.rows, columns: r.columns, warning: r.warning, preview: r.preview, reading: r.reading };
+      const base = { ...s, busy: null, csv, target: null, detecting: 0, detection: null, warnings: [], task: null, wantTask: null, pending: null };
       const p = s.pending;
       if (!p) return { ...base, checked, kinds: {} };
       // A filtered version of the same file: put the person's choices back where they still fit.
@@ -322,7 +381,7 @@ function onResponse(s: AppState, r: Response): AppState {
       const d = r.detection;
       let task: Task | null = d.ok ? d.task : null;
       if (d.ok && s.wantTask !== null && (d.task === s.wantTask || d.alternatives.includes(s.wantTask))) task = s.wantTask;
-      return { ...s, detecting, detection: d, task, wantTask: detecting === 0 ? null : s.wantTask };
+      return { ...s, detecting, detection: d, warnings: detecting === 0 ? r.warnings : [], task, wantTask: detecting === 0 ? null : s.wantTask };
     }
     case 'progress': {
       if (!s.training) return s;
@@ -337,6 +396,7 @@ function onResponse(s: AppState, r: Response): AppState {
           trial: p.trial,
           engine: p.engine,
           msLeft: p.msLeft,
+          workers: p.workers ?? 1,
           best,
         },
       };
@@ -350,6 +410,8 @@ function onResponse(s: AppState, r: Response): AppState {
         models: r.models,
         resultTask: s.training?.task ?? r.models[0]?.schema.task ?? null,
         droppedRows: r.droppedRows,
+        trainedOn: s.csv ? { rows: s.csv.rows, filter: s.filter?.summary ?? null } : null,
+        one: { ...s.one, waiting: false, answer: null },
         versions: { ...s.versions, ...Object.fromEntries(r.results.map((x) => [x.engine, x.version])) },
         useLoaded: false,
         notice: stopped ? 'Training was stopped early. These are the best models found so far.' : null,
@@ -366,20 +428,28 @@ function onResponse(s: AppState, r: Response): AppState {
           engine: engineLabel(r.engine, r.version),
           target: r.target,
           features: r.features,
+          schema: r.schema,
         },
         pendingModelName: null,
         versions: { ...s.versions, [r.engine]: r.version },
         useLoaded: true,
         prediction: null,
+        one: { ...s.one, waiting: false, answer: null },
       };
     case 'predicted':
       return { ...s, busy: null, prediction: r.result };
+    case 'described':
+      return r.id === s.look.asked ? { ...s, look: { ...s.look, summary: r.summary } } : s;
+    case 'predictedOne':
+      // Only the answer to the latest question counts.
+      return r.id === s.one.asked ? { ...s, one: { ...s.one, waiting: false, answer: r.answer } } : s;
     case 'error': {
       if (r.fatal) {
         // The worker was restarted and holds nothing: forget everything it held.
         const error = RELOAD.test(r.message) ? r.message : `${r.message} Everything was cleared, so please load your CSV file again.`;
         return { ...initialState, effort: s.effort, versions: s.versions, error };
       }
+      if (r.aside) return { ...s, one: { ...s.one, waiting: false }, error: r.message };
       return {
         ...s,
         busy: null,
@@ -387,14 +457,22 @@ function onResponse(s: AppState, r: Response): AppState {
         training: null,
         pendingModelName: null,
         pending: null,
+        one: { ...s.one, waiting: false },
         error: r.message,
       };
     }
   }
 }
 
-function onUi(s: AppState, e: UiEvent): AppState {
+function onUi(state: AppState, e: UiEvent): AppState {
+  // The converted file arrives while the page still shows "reading": that wait is over.
+  const s = state.busy === 'import' && (e.type === 'csvChosen' || e.type === 'predictFileChosen') ? { ...state, busy: null } : state;
   switch (e.type) {
+    case 'importing':
+      if (s.busy !== null || s.training !== null) return s;
+      return { ...s, busy: 'import', error: null, ...(e.purpose === 'data' && s.csv === null ? { fileName: e.name } : {}) };
+    case 'importFailed':
+      return s.busy === 'import' ? { ...s, busy: null, error: e.message } : s;
     case 'csvChosen':
       if (s.busy !== null || s.training !== null) return s;
       return {
@@ -403,12 +481,14 @@ function onUi(s: AppState, e: UiEvent): AppState {
         fileName: e.file.name,
         csv: null,
         source: e.file,
+        current: e.file,
         filter: null,
         pending: null,
         wantTask: null,
         target: null,
         detecting: 0,
         detection: null,
+        warnings: [],
         task: null,
         checked: {},
         kinds: {},
@@ -416,6 +496,10 @@ function onUi(s: AppState, e: UiEvent): AppState {
         models: [],
         resultTask: null,
         droppedRows: 0,
+        trainedOn: null,
+        previous: null,
+        one: { ...s.one, waiting: false, answer: null },
+        look: { ...s.look, column: null, summary: null },
         notice: null,
         useLoaded: s.loadedModel !== null,
         prediction: null,
@@ -428,16 +512,13 @@ function onUi(s: AppState, e: UiEvent): AppState {
       return {
         ...s,
         busy: 'csv',
+        current: e.file,
         pending: { filter: e.filter, restore: { target: s.target, task: s.task, checked: s.checked, kinds: s.kinds } },
-        results: [],
-        models: [],
-        resultTask: null,
-        droppedRows: 0,
+        // The model trained on the earlier rows stays usable; the page says which rows it saw.
         notice: null,
-        useLoaded: s.loadedModel !== null,
-        prediction: null,
         error: null,
-        outbox: [{ type: 'loadCsv', file: e.file }],
+        // Read the kept rows the way the whole file was read, even where fewer rows leave it unclear.
+        outbox: [{ type: 'loadCsv', file: e.file, hints: s.csv.reading }],
       };
     case 'targetChosen':
       if (!s.csv || s.training !== null || !s.csv.headers.includes(e.target)) return s;
@@ -446,10 +527,23 @@ function onUi(s: AppState, e: UiEvent): AppState {
         target: e.target,
         detecting: s.detecting + 1,
         detection: null,
+        warnings: [],
         task: null,
         error: null,
         outbox: [{ type: 'detectTask', target: e.target }],
       };
+    case 'lookAt': {
+      // The worker answers one job at a time and refuses during training.
+      if (!s.csv || s.busy !== null || s.training !== null || s.detecting > 0) return s;
+      if (!s.csv.columns.some((c) => c.name === e.column)) return s;
+      const asked = s.look.asked + 1;
+      const known = s.task !== null && s.target !== null;
+      return {
+        ...s,
+        look: { column: e.column, asked, summary: s.look.column === e.column ? s.look.summary : null },
+        outbox: [{ type: 'describe', column: e.column, target: known ? s.target : null, task: known ? s.task : null, id: asked }],
+      };
+    }
     case 'taskChosen':
       if (!taskOptions(s).includes(e.task)) return s;
       return { ...s, task: e.task };
@@ -477,12 +571,16 @@ function onUi(s: AppState, e: UiEvent): AppState {
           engine: null,
           best: null,
           msLeft: BUDGET_MS[s.effort],
+          workers: 1,
           stoppedIn: null,
         },
         results: [],
         models: [],
         resultTask: null,
         droppedRows: 0,
+        previous: previousOf(s),
+        trainedOn: null,
+        one: { ...s.one, waiting: false, answer: null },
         notice: null,
         prediction: null,
         error: null,
@@ -502,7 +600,7 @@ function onUi(s: AppState, e: UiEvent): AppState {
       return { ...s, error: 'That file could not be read.' };
     case 'useTrainedModel':
       if (!canUseTrainedModel(s)) return s;
-      return { ...s, useLoaded: false, prediction: null };
+      return { ...s, useLoaded: false, prediction: null, one: { ...s.one, waiting: false, answer: null } };
     case 'predictFileChosen':
       if (!canPredict(s)) return s;
       return {
@@ -510,8 +608,44 @@ function onUi(s: AppState, e: UiEvent): AppState {
         busy: 'predict',
         prediction: null,
         error: null,
-        outbox: [{ type: 'predict', modelIndex: s.useLoaded ? 'loaded' : 0, file: e.file }],
+        outbox: [{ type: 'predict', modelIndex: s.useLoaded ? 'loaded' : 0, file: e.file, ...(e.reasons ? { reasons: true } : {}) }],
       };
+    case 'rowTyped': {
+      // Not while the worker is busy with something else: it answers one job at a time.
+      if (!canPredict(s)) return s;
+      const asked = s.one.asked + 1;
+      return {
+        ...s,
+        one: { ...s.one, asked, waiting: true },
+        outbox: [{ type: 'predictOne', modelIndex: s.useLoaded ? 'loaded' : 0, values: e.values, id: asked }],
+      };
+    }
+    case 'sessionRestored': {
+      if (s.csv !== null || s.busy !== null || s.training !== null) return s;
+      const v = e.saved;
+      return {
+        ...s,
+        busy: 'csv',
+        fileName: v.fileName,
+        source: v.source,
+        current: v.current,
+        pending: { filter: v.filter, restore: { target: v.target, task: v.task, checked: v.checked, kinds: v.kinds } },
+        effort: v.effort,
+        results: v.results,
+        models: v.models,
+        resultTask: v.resultTask,
+        droppedRows: v.droppedRows,
+        trainedOn: v.trainedOn,
+        versions: { ...s.versions, ...Object.fromEntries(v.results.map((x) => [x.engine, x.version])) },
+        outbox: [
+          { type: 'loadCsv', file: v.current, hints: v.reading },
+          ...(v.models.length > 0 ? [{ type: 'restoreModels' as const, models: v.models }] : []),
+        ],
+      };
+    }
+    case 'startOver':
+      if (s.busy !== null || s.training !== null) return s;
+      return { ...initialState, effort: s.effort, versions: s.versions, loadedModel: s.loadedModel, useLoaded: s.loadedModel !== null, outbox: [{ type: 'restoreModels', models: [] }] };
     case 'dismissError':
       return { ...s, error: null };
   }
@@ -527,6 +661,8 @@ export function reduce(state: AppState, event: Response | UiEvent): AppState {
     case 'cancelled':
     case 'modelLoaded':
     case 'predicted':
+    case 'predictedOne':
+    case 'described':
     case 'error':
       return onResponse(s, event);
     default:
@@ -562,6 +698,36 @@ export function qualitySentence(s: AppState): string | null {
   if (r.scores.accuracy === undefined) return null;
   const pct = (r.scores.accuracy * 100).toLocaleString('en-US', { maximumFractionDigits: 1 });
   return `On rows it had not seen, it got “${target}” right ${pct}% of the time.`;
+}
+
+/** The result on screen, kept for comparison when training starts again for the same column. */
+function previousOf(s: AppState): Previous | null {
+  const quality = qualitySentence(s);
+  const sameTarget = s.models[0]?.schema.target === s.target;
+  if (!quality || !s.trainedOn || !sameTarget) return null;
+  return { quality, rows: s.trainedOn.rows, filter: s.trainedOn.filter };
+}
+
+/** True when the rows on screen are not the ones the model on screen was trained on. */
+export function resultsAreStale(s: AppState): boolean {
+  if (!s.csv || !s.trainedOn || s.results.length === 0 || s.pending !== null) return false;
+  return s.trainedOn.rows !== s.csv.rows || s.trainedOn.filter !== (s.filter?.summary ?? null);
+}
+
+/** The schema of the model predictions are made with, or null. */
+export function activeSchema(s: AppState): Schema | null {
+  if (s.useLoaded) return s.loadedModel?.schema ?? null;
+  return s.models[0]?.schema ?? null;
+}
+
+/** What to keep so a reload can carry on, or null when there is nothing worth keeping (or it is in flux). */
+export function sessionToSave(s: AppState): SavedSession | null {
+  if (!s.csv || !s.source || !s.current || s.fileName === null || s.busy !== null || s.training !== null) return null;
+  return {
+    fileName: s.fileName, source: s.source, current: s.current, filter: s.filter, reading: s.csv.reading,
+    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort,
+    results: s.results, models: s.models, resultTask: s.resultTask, droppedRows: s.droppedRows, trainedOn: s.trainedOn,
+  };
 }
 
 /** The rows of the data on screen, in words. */

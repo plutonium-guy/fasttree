@@ -4,7 +4,8 @@ import { WorkerClient } from '../worker/client';
 import { Results } from './Leaderboard';
 import { PredictStep, SavedModel } from './PredictStep';
 import { Setup } from './Setup';
-import { initialState, reduce, type AppState, type UiEvent } from './state';
+import { loadSession, saveSession } from './session';
+import { initialState, reduce, sessionToSave, type AppState, type UiEvent } from './state';
 import { TrainingPanel } from './TrainingPanel';
 import { DataBar, Start } from './UploadStep';
 
@@ -52,6 +53,30 @@ export function App() {
     };
   }, []);
 
+  // Carry on where the last visit stopped, and keep what is on screen for the next one.
+  const restored = useRef(false);
+  const [kept, setKept] = useState(false);
+  useEffect(() => {
+    void loadSession().then((saved) => {
+      restored.current = true;
+      if (saved) dispatch({ type: 'sessionRestored', saved });
+    });
+  }, [dispatch]);
+  const toSave = sessionToSave(state);
+  const settled = state.busy === null && state.training === null;
+  useEffect(() => {
+    if (!restored.current || !settled) return;
+    // Forgetting happens at once; saving waits a moment for the changes to settle.
+    if (toSave === null) {
+      void saveSession(null).then(() => setKept(false));
+      return;
+    }
+    const timer = setTimeout(() => void saveSession(toSave).then(setKept), 300);
+    return () => clearTimeout(timer);
+    // Saved again when any kept part changes; the object itself is new on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settled, toSave?.source, toSave?.current, toSave?.filter, toSave?.target, toSave?.task, toSave?.checked, toSave?.kinds, toSave?.effort, toSave?.models, state.csv]);
+
   // After a model is trained the choices are put away; this brings them back to train again.
   const [revising, setRevising] = useState(false);
   const training = state.training !== null;
@@ -82,7 +107,7 @@ export function App() {
         </div>
       )}
 
-      {state.csv === null ? <Start state={state} dispatch={dispatch} /> : <DataBar state={state} dispatch={dispatch} />}
+      {state.csv === null ? <Start state={state} dispatch={dispatch} /> : <DataBar state={state} dispatch={dispatch} kept={kept} />}
       {training && <TrainingPanel state={state} dispatch={dispatch} />}
       {state.notice !== null && !training && (
         <p class="banner banner-info" role="status">
@@ -97,7 +122,7 @@ export function App() {
       <footer class="page-footer">
         <p>
           Models are trained by the real XGBoost and LightGBM libraries, compiled to run inside this browser tab. Rows
-          are filtered with DuckDB, also inside this tab.
+          are filtered with DuckDB, also inside this tab. Once opened, the page works without a connection (the row filter after its first use).
         </p>
         <p>
           <a href="./THIRD_PARTY_NOTICES.txt">Licences of the software included in this page</a>

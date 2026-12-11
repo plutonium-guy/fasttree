@@ -1,0 +1,78 @@
+# Builds the engine and the site, runs the unit tests, and publishes the site to GitHub Pages
+# on every push to main. Needs Pages set to "GitHub Actions" as its source.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  EMSDK_VERSION: 7.0.2
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # The WebAssembly engine changes rarely and takes minutes to compile: reuse it while the
+      # engine sources, the pinned libraries and the compiler version stay the same.
+      - name: Key for the engine build
+        id: engine
+        run: echo "key=engine-${{ env.EMSDK_VERSION }}-${{ hashFiles('engine/CMakeLists.txt', 'engine/build.sh', 'engine/src/**') }}-$(git submodule status | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        id: engine-cache
+        with:
+          path: web/src/engine/gen
+          key: ${{ steps.engine.outputs.key }}
+
+      - name: Build the engine
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          engine/build.sh wasm
+
+      - name: Install, test and build the site
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+          touch dist/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

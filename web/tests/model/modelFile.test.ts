@@ -14,7 +14,7 @@ const schema: Schema = {
 };
 const result: EngineResult = {
   engine: 'xgboost', version: '2.1.0', params: { eta: 0.1, max_depth: 4 }, rounds: 25,
-  scores: { tuning: 0.3, accuracy: 0.9 }, trials: 12, modelText: '{"learner":{}}', importance: [1, 2],
+  scores: { tuning: 0.3, accuracy: 0.9 }, check: { kind: 'points', actual: [], predicted: [] }, trials: 12, modelText: '{"learner":{}}', importance: [1, 2],
 };
 const make = () => buildModelFile(result, schema, '2026-12-11T10:00:00.000Z');
 const edit = (f: (o: any) => void) => { const o = JSON.parse(JSON.stringify(make())); f(o); return JSON.stringify(o); };

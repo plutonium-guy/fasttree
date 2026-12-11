@@ -31,6 +31,12 @@ export interface Booster {
   evalValid(): number;
   numOutputs(): number;
   predict(data: Dataset, numIteration?: number): Float64Array; // rows * numOutputs
+  /**
+   * Why each row got its prediction: rows * numOutputs * (cols + 1) values. For every row and output,
+   * one amount per feature and then the base value, in the model's raw score (the value for
+   * regression, log-odds for classification). They add up to the raw prediction.
+   */
+  contrib(data: Dataset, numIteration?: number): Float64Array;
   importanceGain(cols: number): Float64Array;
   save(): string;
   free(): void;
