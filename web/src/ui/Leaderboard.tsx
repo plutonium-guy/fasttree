@@ -4,7 +4,9 @@ import { SPACES } from '../tuner/spaces';
 import type { Dispatch } from './App';
 import { CheckChart } from './CheckChart';
 import { downloadText } from './download';
-import { formatNumber, knownEngineLabel, leaderboard, qualitySentence, resultsAreStale, topImportance, type AppState } from './state';
+import { Groups } from './Groups';
+import { buildReport } from './report';
+import { checkedOnSentence, formatNumber, knownEngineLabel, leaderboard, qualitySentence, resultLabel, resultsAreStale, tooGood, topImportance, type AppState } from './state';
 
 /** The finished model: how good it is in plain words, what it looked at, and the details for those who want them. */
 export function Results({ state, dispatch, onRevise }: { state: AppState; dispatch: Dispatch; onRevise: () => void }) {
@@ -15,7 +17,11 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
   if (!best || !bestRow) return null;
   const importance = topImportance(best, 6);
   const quality = qualitySentence(state);
-  const attempts = state.results.reduce((n, r) => n + r.trials, 0);
+  // A mix counts the attempts of both libraries already.
+  const attempts = state.results.filter((r) => !r.blend).reduce((n, r) => n + r.trials, 0);
+  const checked = checkedOnSentence(state);
+  const suspect = tooGood(state);
+  const rules = Object.entries(bestModel?.schema.monotone ?? {});
 
   return (
     <section class="card" aria-labelledby="step-results">
@@ -26,8 +32,20 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
         </p>
       )}
       <p class="hint">
-        The best of {attempts.toLocaleString('en-US')} attempts, made with {bestRow.engine}.
+        The best of {attempts.toLocaleString('en-US')} attempts, made with {resultLabel(best)}.
+        {checked && <> <span data-testid="checked-on">{checked}</span></>}
       </p>
+      {suspect && (
+        <p class="warning" data-testid="too-good">
+          This is almost too good, and nearly all of it comes from “{suspect}”. If that column is only filled in once
+          “{bestModel?.schema.target}” is known, the model will fail on new rows: leave it out and train again.
+        </p>
+      )}
+      {rules.length > 0 && (
+        <p class="hint" data-testid="rules-kept">
+          Made to keep to a direction: {rules.map(([name, d]) => `a higher “${name}” never ${d === 1 ? 'lowers' : 'raises'} the answer`).join('; ')}.
+        </p>
+      )}
       {state.previous && state.trainedOn && (
         <p class="compare" data-testid="compare">
           <strong>Before</strong> ({rowsWords(state.previous)}): {state.previous.quality}
@@ -59,6 +77,7 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
             labels={bestModel ? labelNames(bestModel.schema) : []}
             threshold={bestModel?.schema.threshold ?? 0.5}
             balanced={bestModel?.schema.balanced === true}
+            corrected={bestModel?.schema.calibration !== undefined}
             onThreshold={(value) => dispatch({ type: 'cutoffChosen', value })}
           />
         </>
@@ -94,18 +113,24 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
             Save the model to a file
           </button>
         )}
+        <button type="button" data-testid="report-button" onClick={() => downloadText(`${state.models[0]?.schema.target.replace(/[^A-Za-z0-9_-]/g, '_') || 'model'}-report.html`, buildReport(state), 'text/html')}>
+          Download a report
+        </button>
         <button type="button" data-testid="revise-button" onClick={onRevise}>
           Change something and train again
         </button>
       </div>
       <p class="hint">A saved model can be loaded here later, on any computer, to predict without training again.</p>
 
+      <Groups state={state} dispatch={dispatch} />
+
       <details class="fold" data-testid="details">
-        <summary data-testid="details-toggle">Scores, both models and the settings used</summary>
+        <summary data-testid="details-toggle">Scores, every model and the settings used</summary>
         <div class="fold-body">
           <p class="hint">
-            Each library's best model, checked on rows it did not learn from. {bestRow.metric} measures the size of its
-            mistakes: lower is better. The starred one is used for predictions.
+            Each library's best model{state.results.some((r) => r.blend) ? ', and a mix of the two where mixing did better on the rows the settings were chosen on' : ''}.
+            {' '}{bestRow.metric} is what the search aimed at, on the rows it held back: lower is better.
+            {best.checkedOn?.kind === 'test' ? ' The other numbers come from the rows set aside for the final check.' : ''} The starred one is used for predictions.
             {bestModel?.schema.balanced ? ' Rare answers were weighted up, in training and in this score.' : ''}
             {bestModel?.schema.threshold !== undefined ? ' Accuracy here is at a cut-off of 50%, not the one chosen above.' : ''}
           </p>
@@ -115,7 +140,7 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
               const result = state.results[row.index];
               const raw = model ? rawModelDownload(model) : null;
               return (
-                <li class={`leaderboard-row${row.best ? ' is-best' : ''}`} data-testid="leaderboard-row" key={row.engine}>
+                <li class={`leaderboard-row${row.best ? ' is-best' : ''}`} data-testid="leaderboard-row" key={row.index}>
                   <div class="row-head">
                     <span class="engine-name">{row.engine}</span>
                     {row.best && (
@@ -136,7 +161,8 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
                       </div>
                     ))}
                   </dl>
-                  {result && <p class="hint">Tried {result.trials.toLocaleString('en-US')} settings.</p>}
+                  {result && !result.blend && <p class="hint">Tried {result.trials.toLocaleString('en-US')} settings.</p>}
+                  {result?.blend && <p class="hint">The two models below, their answers mixed in these shares.</p>}
                   {model && raw && (
                     <div class="downloads">
                       <button
@@ -181,7 +207,7 @@ function Settings({ state }: { state: AppState }) {
         held-back rows.
       </p>
       {(['xgboost', 'lightgbm'] as const).map((engine) => {
-        const r = state.results.find((x) => x.engine === engine);
+        const r = state.results.find((x) => x.engine === engine && !x.blend);
         return (
           <div key={engine} class="settings-engine">
             <h4>{knownEngineLabel(state, engine)}</h4>

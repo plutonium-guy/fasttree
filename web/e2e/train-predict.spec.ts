@@ -95,24 +95,32 @@ test('trains XGBoost and LightGBM on Quick while the page stays responsive', asy
 
 test('downloads the model file and the raw model', async () => {
   const best = byId(page, 'leaderboard-row').first();
-  const engine = (await best.innerText()).includes('XGBoost') ? 'xgboost' : 'lightgbm';
+  const mixed = (await best.innerText()).includes('Mix');
 
   // The button beside the verdict saves the same file as the best row's own button.
   const quick = await download(page, byId(page, 'download-best'));
   const model = await download(page, best.getByTestId('download-model'));
   expect(quick).toEqual(model);
-  expect(model.name).toBe(`price-${engine}.fasttree.json`);
   const parsed = JSON.parse(model.text) as Record<string, unknown>;
+  const engine = parsed.engine as string;
+  expect(['xgboost', 'lightgbm']).toContain(engine);
+  // A mix of the two libraries is one file holding both models.
+  expect(model.name).toBe(`price-${mixed ? 'mix' : engine}.fasttree.json`);
+  expect(parsed.blend !== undefined).toBe(mixed);
   expect(parsed.format).toBe('fasttree-model');
   expect(parsed.formatVersion).toBe(1);
-  expect(parsed.engine).toBe(engine);
   expect(parsed.engineVersion).toBe(engine === 'xgboost' ? '3.4.2' : '4.7.0');
   const features = (parsed.schema as { features: { name: string; kind: string }[] }).features;
   expect(features.find((f) => f.name === 'rooms')?.kind).toBe('numeric');
   modelFile = model;
 
   const raw = await download(page, best.getByTestId('download-raw'));
-  if (engine === 'xgboost') {
+  if (mixed) {
+    expect(raw.name).toBe('price.mix.json');
+    const parts = (JSON.parse(raw.text) as { models: { engine: string; weight: number }[] }).models;
+    expect(parts.map((x) => x.engine).sort()).toEqual(['lightgbm', 'xgboost']);
+    expect(parts[0]!.weight + parts[1]!.weight).toBeCloseTo(1, 6);
+  } else if (engine === 'xgboost') {
     expect(raw.name).toBe('price.xgboost.json');
     expect(JSON.parse(raw.text)).toHaveProperty('learner');
   } else {

@@ -11,10 +11,14 @@ import { prepareData, runTrial, type PreparedData, type TrialOutcome } from './t
 
 export const BUDGETS = { quick: 30_000, balanced: 120_000, thorough: 600_000 } as const;
 export type Effort = keyof typeof BUDGETS;
-export interface TuneProgress { phase: 'tuning' | 'finishing'; trial: number; engine: EngineName; bestByEngine: Partial<Record<EngineName, number>>; msLeft: number;
+export interface TuneProgress { phase: 'tuning' | 'finishing'; trial: number;
+  /** Finishing: what is being done, in a few words. */
+  note?: string; engine: EngineName; bestByEngine: Partial<Record<EngineName, number>>; msLeft: number;
   /** Workers training at once: this one plus its helpers. */
   workers?: number; }
-export interface EngineResult { engine: EngineName; version: string; params: Params; rounds: number; scores: Scores; check: HoldoutCheck; trials: number; modelText: string; importance: number[]; }
+export interface EngineResult { engine: EngineName; version: string; params: Params; rounds: number; scores: Scores; check: HoldoutCheck; trials: number; modelText: string; importance: number[];
+  /** The best trial's answers for its validation rows (see `TrialOutcome.oof`). */
+  oof?: Float64Array[]; }
 export interface TuneOptions {
   effort: Effort;
   seed: number;
@@ -241,7 +245,7 @@ async function watchDiscard<T>(work: Promise<T>, opts: TuneOptions): Promise<T> 
 function toResult(s: EngineState, best: TrialOutcome, r: Refit): EngineResult {
   return {
     engine: s.name, version: r.version, params: best.params, rounds: best.bestRound, scores: best.scores, check: best.check,
-    trials: s.started, modelText: r.modelText, importance: r.importance,
+    trials: s.started, modelText: r.modelText, importance: r.importance, ...(best.oof ? { oof: best.oof } : {}),
   };
 }
 

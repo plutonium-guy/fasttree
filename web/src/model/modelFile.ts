@@ -1,7 +1,7 @@
-import type { FeatureSpec, Schema } from '../data/encode';
-import type { ForecastSpec } from '../data/forecast';
+import type { FeatureSpec, Schema, Seen } from '../data/encode';
+import type { ForecastSpec, StepModel } from '../data/forecast';
 import type { DateOrder, Reading } from '../data/reading';
-import type { Scores } from '../tuner/metrics';
+import type { Calibration, Scores } from '../tuner/metrics';
 import type { Params } from '../tuner/spaces';
 import type { EngineResult } from '../tuner/tune';
 import type { EngineName, Task } from '../types';
@@ -17,7 +17,14 @@ export interface ModelFile {
   scores: Scores;
   createdAt: string;
   nativeModel: string;
+  /**
+   * A second model whose answers are mixed with this one's: `weight` is the share of the main
+   * model (0..1), the rest is this one's.
+   */
+  blend?: BlendPart;
 }
+
+export interface BlendPart { engine: EngineName; engineVersion: string; nativeModel: string; params: Params; rounds: number; weight: number }
 
 export class ModelFileError extends Error {
   constructor(message: string) {
@@ -26,8 +33,9 @@ export class ModelFileError extends Error {
   }
 }
 
-export function buildModelFile(r: EngineResult, s: Schema, createdAt: string): ModelFile {
+export function buildModelFile(r: EngineResult, s: Schema, createdAt: string, blend?: BlendPart): ModelFile {
   return {
+    ...(blend ? { blend } : {}),
     format: 'fasttree-model',
     formatVersion: 1,
     engine: r.engine,
@@ -54,10 +62,19 @@ function parseFeature(v: unknown, index: number): FeatureSpec {
   if (!isObj(v) || !isStr(v.name) || v.name === '') throw bad(`feature number ${index + 1} has no name.`);
   const name = v.name;
   const typical = isStr(v.typical) ? { typical: v.typical } : {};
-  if (v.kind === 'numeric') return { name, kind: 'numeric', ...typical };
+  // How the training rows were spread: used only to compare later files, so a broken note is dropped, not fatal.
+  const seenOf = (bins: number | null): { seen?: Seen } => {
+    const x = v.seen;
+    if (!isObj(x) || !Array.isArray(x.shares) || !x.shares.every(isNum)) return {};
+    const edges = Array.isArray(x.edges) && x.edges.every(isNum) ? [...(x.edges as number[])] : null;
+    const want = bins === null ? (edges ? edges.length + 2 : -1) : bins + 1;
+    if (x.shares.length !== want) return {};
+    return { seen: { ...(bins === null && edges ? { edges } : {}), shares: [...(x.shares as number[])] } };
+  };
+  if (v.kind === 'numeric') return { name, kind: 'numeric', ...typical, ...seenOf(null) };
   if (v.kind === 'categorical') {
     if (!Array.isArray(v.categories) || !v.categories.every(isStr)) throw bad(`the list of values for the column "${name}" is missing.`);
-    return { name, kind: 'categorical', categories: [...(v.categories as string[])], ...typical };
+    return { name, kind: 'categorical', categories: [...(v.categories as string[])], ...typical, ...seenOf(v.categories.length) };
   }
   throw bad(`the column "${name}" is neither numeric nor categorical.`);
 }
@@ -92,7 +109,20 @@ function parseSchema(v: unknown): Schema {
     ...(v.balanced === true ? { balanced: true } : {}),
     ...(labelSource ? { labelSource } : {}),
     ...(v.forecast !== undefined ? { forecast: parseForecast(v.forecast, task) } : {}),
+    ...(v.calibration !== undefined ? { calibration: parseCalibration(v.calibration, task) } : {}),
+    ...(v.monotone !== undefined ? { monotone: parseMonotone(v.monotone, features) } : {}),
   };
+}
+
+function parseCalibration(v: unknown, task: Task): Calibration {
+  if (task !== 'binary' || !isObj(v) || !isNum(v.a) || !isNum(v.b) || v.a <= 0) throw bad('the correction of its chances is not valid.');
+  return { a: v.a, b: v.b };
+}
+
+function parseMonotone(v: unknown, features: FeatureSpec[]): Record<string, 1 | -1> {
+  const names = new Set(features.filter((f) => f.kind === 'numeric').map((f) => f.name));
+  if (!isObj(v) || !Object.entries(v).every(([k, d]) => names.has(k) && (d === 1 || d === -1))) throw bad('the notes on the directions it must keep to are not valid.');
+  return { ...(v as Record<string, 1 | -1>) };
 }
 
 function parseForecast(v: unknown, task: Task): ForecastSpec {
@@ -102,6 +132,7 @@ function parseForecast(v: unknown, task: Task): ForecastSpec {
   if (!whole(v.horizon) || v.horizon < 1 || !ORDERS.includes(v.order as DateOrder)) throw wrong();
   const step = v.step;
   if (!isObj(step) || (step.unit !== 'day' && step.unit !== 'month' && step.unit !== 'weekday') || !whole(step.n) || step.n < 1) throw wrong();
+  if (step.dom !== undefined && (step.unit !== 'month' || !whole(step.dom) || step.dom < 1 || step.dom > 31)) throw wrong();
   const list = (x: unknown, ok: (e: unknown) => boolean) => Array.isArray(x) && x.every(ok);
   if (!list(v.offsets, whole) || !list(v.windows, whole) || !list(v.carried, isStr) || !list(v.calendar, isStr)) throw wrong();
   let band: [number, number] | null = null;
@@ -110,17 +141,35 @@ function parseForecast(v: unknown, task: Task): ForecastSpec {
     band = [v.band[0] as number, v.band[1] as number];
   }
   const pairOk = (x: unknown): x is [number, number] => Array.isArray(x) && x.length === 2 && x.every(isNum);
-  let bands: Record<string, [number, number]> | null = null;
-  if (v.bands !== undefined) {
-    if (!isObj(v.bands) || !Object.values(v.bands).every(pairOk)) throw wrong();
-    bands = Object.fromEntries(Object.entries(v.bands).map(([k, p]) => [k, [(p as number[])[0]!, (p as number[])[1]!]]));
+  const bandsOf = (x: unknown): Record<string, [number, number]> | null => {
+    if (x === undefined) return null;
+    if (!isObj(x) || !Object.values(x).every(pairOk)) throw wrong();
+    return Object.fromEntries(Object.entries(x).map(([k, p]) => [k, [(p as number[])[0]!, (p as number[])[1]!]]));
+  };
+  const bands = bandsOf(v.bands);
+  let steps: StepModel[] | null = null;
+  if (v.steps !== undefined) {
+    if (!Array.isArray(v.steps) || v.steps.length === 0) throw wrong();
+    steps = v.steps.map((x): StepModel => {
+      if (!isObj(x) || !whole(x.horizon) || x.horizon < 1 || (x.band !== undefined && !pairOk(x.band))) throw wrong();
+      if (x.weight !== undefined && (!isNum(x.weight) || x.weight < 0 || x.weight > 1)) throw wrong();
+      const own = bandsOf(x.bands);
+      return { horizon: x.horizon, ...(x.band !== undefined ? { band: [x.band[0], x.band[1]] } : {}), ...(own ? { bands: own } : {}), ...(x.weight !== undefined ? { weight: x.weight } : {}) };
+    });
+    // Nearest first, and the last one reaches as far as the model says it looks.
+    if (steps.some((x, i) => i > 0 && x.horizon <= steps![i - 1]!.horizon) || steps[steps.length - 1]!.horizon !== v.horizon) throw wrong();
   }
+  if (v.known !== undefined && !list(v.known, isStr)) throw wrong();
   return {
     date: v.date, series: v.series, horizon: v.horizon, order: v.order as DateOrder,
-    step: step.unit === 'weekday' ? { unit: 'weekday', n: 1 } : { unit: step.unit, n: step.n },
+    step: step.unit === 'weekday' ? { unit: 'weekday', n: 1 } : step.unit === 'month' && step.dom !== undefined ? { unit: 'month', n: step.n, dom: step.dom as number } : { unit: step.unit, n: step.n },
+    ...(v.relative === true ? { relative: true } : {}),
     offsets: [...(v.offsets as number[])], windows: [...(v.windows as number[])], carried: [...(v.carried as string[])], calendar: [...(v.calendar as string[])],
     ...(band ? { band } : {}),
     ...(bands ? { bands } : {}),
+    ...(Array.isArray(v.known) && v.known.length > 0 ? { known: [...(v.known as string[])] } : {}),
+    ...(v.grid === true ? { grid: true } : {}),
+    ...(steps ? { steps } : {}),
   };
 }
 
@@ -188,16 +237,25 @@ export function parseModelFile(text: string): ModelFile {
   const scores = parseScores(raw.scores);
   if (!isStr(raw.createdAt)) throw bad('the creation date is missing.');
   if (!isStr(raw.nativeModel) || raw.nativeModel === '') throw bad('the trained model itself is missing.');
-  if (schema.task === 'multilabel') {
+  // Several labels, and a forecast with several look-aheads, hold a list of models.
+  const listOf = (text: string, n: number, what: string): void => {
     let list: unknown = null;
     try {
-      list = JSON.parse(raw.nativeModel);
+      list = JSON.parse(text);
     } catch {
       // reported below
     }
-    if (!Array.isArray(list) || list.length !== schema.classLabels.length || !list.every((t) => isStr(t) && t !== '')) {
-      throw bad('it does not hold one trained model per label.');
-    }
+    if (!Array.isArray(list) || list.length !== n || !list.every((t) => isStr(t) && t !== '')) throw bad(`it does not hold one trained model per ${what}.`);
+  };
+  const many = schema.task === 'multilabel' ? { n: schema.classLabels.length, what: 'label' } : schema.forecast?.steps ? { n: schema.forecast.steps.length, what: 'look-ahead' } : null;
+  if (many) listOf(raw.nativeModel, many.n, many.what);
+  let blend: BlendPart | null = null;
+  if (raw.blend !== undefined) {
+    const b = raw.blend;
+    if (!isObj(b) || (b.engine !== 'xgboost' && b.engine !== 'lightgbm') || !isStr(b.engineVersion) || !isStr(b.nativeModel) || b.nativeModel === '') throw bad('the second model of the mix is missing.');
+    if (!isObj(b.params) || !Object.values(b.params).every(isNum) || !isNum(b.rounds) || !isNum(b.weight) || b.weight <= 0 || b.weight >= 1) throw bad('the second model of the mix is not valid.');
+    if (many) listOf(b.nativeModel, many.n, many.what);
+    blend = { engine: b.engine, engineVersion: b.engineVersion, nativeModel: b.nativeModel, params: { ...(b.params as Params) }, rounds: b.rounds, weight: b.weight };
   }
   return {
     format: 'fasttree-model',
@@ -210,6 +268,7 @@ export function parseModelFile(text: string): ModelFile {
     scores,
     createdAt: raw.createdAt,
     nativeModel: raw.nativeModel,
+    ...(blend ? { blend } : {}),
   };
 }
 
@@ -219,14 +278,19 @@ function safeTarget(m: ModelFile): string {
 }
 
 export function modelFileName(m: ModelFile): string {
-  return `${safeTarget(m)}-${m.engine}.fasttree.json`;
+  return `${safeTarget(m)}-${m.blend ? 'mix' : m.engine}.fasttree.json`;
 }
 
 export function rawModelDownload(m: ModelFile): { filename: string; text: string; note: string } {
   const several = m.schema.task === 'multilabel';
-  const filename = several
-    ? `${safeTarget(m)}.${m.engine}-labels.json`
-    : `${safeTarget(m)}.${m.engine === 'xgboost' ? 'xgboost.json' : 'lightgbm.txt'}`;
+  const stepped = m.schema.forecast?.steps;
+  const filename = m.blend
+    ? `${safeTarget(m)}.mix.json`
+    : several
+      ? `${safeTarget(m)}.${m.engine}-labels.json`
+      : stepped
+        ? `${safeTarget(m)}.${m.engine}-steps.json`
+        : `${safeTarget(m)}.${m.engine === 'xgboost' ? 'xgboost.json' : 'lightgbm.txt'}`;
   const lines: string[] = [`Feature columns, in the order the model expects (numbered from 0):`];
   m.schema.features.forEach((f, i) => {
     lines.push(`${i}: ${f.name} (${f.kind})`);
@@ -271,12 +335,39 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
     lines.push(
       '', `This is a forecasting model. It looks ${f.horizon} steps ahead and outputs the CHANGE of "${m.schema.target}" since ${f.horizon} steps before the moment it forecasts: add that earlier value to get the forecast.`,
       'Its columns are built from the history, per series in date order:',
-      `"${m.schema.target}, N back": the value N steps before. "average of W up to ${f.horizon} back": the mean of the W values ending ${f.horizon} steps before. "change over 1 up to ${f.horizon} back": that value minus the one before it.`,
+      f.relative
+        ? `"${m.schema.target}, N back": the value N steps before, MINUS the value ${f.horizon} steps before. "average of W up to ${f.horizon} back": the mean of the W values ending ${f.horizon} steps before, minus that same value. "change over 1 up to ${f.horizon} back": the value ${f.horizon} steps before minus the one before it.`
+        : `"${m.schema.target}, N back": the value N steps before. "average of W up to ${f.horizon} back": the mean of the W values ending ${f.horizon} steps before. "change over 1 up to ${f.horizon} back": that value minus the one before it.`,
       `"X, ${f.horizon} back": another column as it was ${f.horizon} steps before. Calendar columns are those of the forecast date itself.`,
     );
   }
+  if (f?.known && f.known.length > 0) lines.push(`"X, known ahead": a column as it is on the forecast date itself (${f.known.join(', ')}).`);
+  if (f?.grid) lines.push('Steps follow the calendar: a missing date counts as a step and takes the value before it.');
+  if (stepped) {
+    lines.push(
+      '', `This file is a JSON list of ${stepped.length} models as text, one per look-ahead, in this order: ${stepped.map((x) => x.horizon).join(', ')} steps.`,
+      'Each is built as described above with its own look-ahead in place of the longest. A step in between uses the next one up.',
+    );
+  }
+  const cal = m.schema.calibration;
+  if (cal) {
+    lines.push('', `fasttree corrects the model's probability p so that it matches how often the answer is true: 1 / (1 + exp(-(${cal.a} * ln(p / (1 - p)) + ${cal.b}))). The cut-off applies to the corrected value.`);
+  }
   if (m.schema.balanced) {
-    lines.push('', 'Trained with rare answers weighted up (each answer counts the same in total), so the probabilities lean towards rare answers and are not true frequencies.');
+    lines.push('', cal
+      ? 'Trained with rare answers weighted up (each answer counts the same in total): the raw probabilities lean towards rare answers; the correction above undoes that.'
+      : 'Trained with rare answers weighted up (each answer counts the same in total), so the probabilities lean towards rare answers and are not true frequencies.');
+  }
+  const mono = Object.entries(m.schema.monotone ?? {});
+  if (mono.length > 0) lines.push('', `Made to keep to a direction: ${mono.map(([name, d]) => `${name} (${d === 1 ? 'never lowers' : 'never raises'})`).join(', ')}.`);
+  if (m.blend) {
+    const names = { xgboost: 'XGBoost', lightgbm: 'LightGBM' };
+    lines.push(
+      '', `This is a mix of two models. The file is JSON: {"models": [{"engine", "weight", "model"}, ...]}. Give each model the same columns and add up weight x output: ${m.blend.weight} x ${names[m.engine]} + ${Number((1 - m.blend.weight).toPrecision(6))} x ${names[m.blend.engine]}.`,
+      'Everything above (lists of models, the correction, the cut-off) applies to the mixed output.',
+    );
+    const text = JSON.stringify({ models: [{ engine: m.engine, weight: m.blend.weight, model: m.nativeModel }, { engine: m.blend.engine, weight: 1 - m.blend.weight, model: m.blend.nativeModel }] });
+    return { filename, text, note: lines.join('\n') };
   }
   return { filename, text: m.nativeModel, note: lines.join('\n') };
 }

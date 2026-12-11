@@ -1,18 +1,22 @@
 import { CsvError, parseCsv, type Table } from '../data/csv';
 import { describeColumn } from '../data/describe';
 import { detectColumns, detectTask, sizeWarning } from '../data/detect';
-import { DataError, buildSchema, encodeTraining, withBalance, type Encoded, type Schema } from '../data/encode';
-import { trainingTable, type TrainingTable } from '../data/forecast';
+import { withSeen } from '../data/drift';
+import { DataError, buildSchema, encodeTraining, monotoneOf, subset, withBalance, type Encoded, type Schema } from '../data/encode';
+import { describingTable, readHistory, rowsBetween, rowsKnownBefore, stepRows, stepsFor, timeSplit, type ForecastSpec } from '../data/forecast';
+import { compareGroups } from '../data/groups';
 import type { Reading } from '../data/reading';
-import { backtest } from '../tuner/backtest';
-import { describeSplitError } from '../data/split';
+import { describeSplitError, makeSplits, testSplit } from '../data/split';
+import { finish, testTruth, type Candidate } from '../tuner/finish';
+import { finishForecast } from '../tuner/forecastFit';
+import { Rng } from '../tuner/rng';
 import { EngineError, isMemoryError, type Engine } from '../engine/types';
 import { ModelFileError, buildModelFile, parseModelFile, type ModelFile } from '../model/modelFile';
-import { forecastNext, predictOne, predictTable } from '../model/predict';
+import { forecastNext, predictOne, predictTable, thresholdOf } from '../model/predict';
 import { fileColumns, writtenCells } from '../data/reading';
 import { dataWarnings } from '../data/warnings';
-import { RemoteHelper, helperCount, type Helper, type HelperPort } from '../tuner/helper';
-import { tune, type TuneProgress } from '../tuner/tune';
+import { RemoteHelper, helperCount, splitTask, type Helper, type HelperPort } from '../tuner/helper';
+import { tune, type EngineResult, type TuneProgress } from '../tuner/tune';
 import type { Task } from '../types';
 import type { Request, Response } from './protocol';
 
@@ -39,6 +43,12 @@ const LABEL_COPIES = 8;
 const LABEL_MEMORY = 1.5 * 1024 * 1024 * 1024;
 export const MEMORY_MESSAGE = "This data is too large for the browser's memory. Try fewer rows or columns.";
 const NO_MODEL_PREFIX = 'No model could be trained.';
+/** Look-aheads of a forecast that get a model of their own, and the size of data from which fewer do. */
+const MAX_STEP_MODELS = 8;
+const HEAVY_CELLS = 1_000_000;
+
+/** The finished models' answers for the rows set aside, kept to compare groups of those rows. */
+interface Checked { source: Int32Array; y: Float32Array; preds: Float64Array[]; task: Task; numOutputs: number }
 
 /** A problem with the request itself (wrong order, unknown name): reported, not fatal. */
 class RequestError extends Error {}
@@ -64,6 +74,7 @@ export class Handlers {
   private trained: ModelFile[] = [];
   private loaded: ModelFile | null = null;
   private run: Run | null = null;
+  private check: Checked | null = null;
 
   constructor(private readonly deps: HandlerDeps) {}
 
@@ -88,6 +99,7 @@ export class Handlers {
         case 'loadCsv': {
           const t = await parseCsv(req.file, req.hints);
           this.table = t;
+          this.check = null;
           const own = fileColumns(t);
           const written = own.map((c) => writtenCells(t, c));
           const preview: string[][] = [];
@@ -118,37 +130,83 @@ export class Handlers {
           const helpers: Helper[] = [];
           try {
             const t = this.requireTable();
-            let encoded: Encoded;
-            let history: TrainingTable | null = null;
+            this.check = null;
+            const ctl = { now: this.deps.now, yieldToEvents: this.deps.yieldToEvents, stopped: () => run.discard };
+            let last: TuneProgress | null = null;
+            const onStep = (note: string) => {
+              if (last) post({ type: 'progress', progress: { ...last, phase: 'finishing', note } });
+            };
+            /** What the search runs on, and what to do with what it finds. */
+            let dev: Encoded;
+            let dropped: number;
+            let complete: (engine: Engine, results: EngineResult[]) => Promise<Candidate[]>;
+            let kept: { all: Encoded; test: Int32Array } | null = null;
             if (req.forecast) {
               if (req.task !== 'regression') throw new RequestError('Only a number can be forecast.');
-              // Learn from rows built out of the history, and check on its latest part.
-              history = trainingTable(t, req.target, req.forecast, req.features);
-              const built = buildSchema(history.table, req.target, 'regression', history.features);
-              schema = { ...built, forecast: history.spec, ...readingOf(t, req.target, history) };
-              encoded = { ...encodeTraining(history.table, schema), droppedRows: history.dropped, folds: [history.fold] };
+              // Learn from rows built out of the history; the latest dates are held back twice over:
+              // one part to choose settings on, the very latest to check the finished forecast.
+              const history = readHistory(t, req.target, req.forecast, req.features);
+              const longest = stepRows(history, history.spec.horizon);
+              const split = timeSplit(longest.moments, history.spec.horizon);
+              const built = buildSchema(describingTable(history, longest.table), req.target, 'regression', history.features);
+              const s: Schema = { ...built, forecast: history.spec, ...readingOf(t, req.target, history.spec) };
+              schema = s;
+              const e = encodeTraining(longest.table, s);
+              const before = rowsBetween(longest.moments, -Infinity, split.testFrom);
+              const train: number[] = [];
+              const valid: number[] = [];
+              // Rows dated just before the validation part are left out of learning: their values
+              // came after the first validation forecast had to be made.
+              const known = new Set(rowsKnownBefore(longest.moments, split.validFrom));
+              before.forEach((row, i) => {
+                if (longest.moments[row]!.day >= split.validFrom) valid.push(i);
+                else if (known.has(row)) train.push(i);
+              });
+              dev = { ...subset(e, before), folds: [{ train: Int32Array.from(train), valid: Int32Array.from(valid) }] };
+              dropped = Math.max(0, t.rows - longest.moments.length - history.future);
+              const heavy = e.rows * e.cols > HEAVY_CELLS;
+              complete = (engine, results) => finishForecast(engine, results, {
+                history, schema: s, rows: { e, moments: longest.moments }, split, dev, steps: stepsFor(history.spec.horizon, heavy ? 4 : MAX_STEP_MODELS), heavy, seed: SEED, ctl, onStep,
+              });
             } else {
               const built = buildSchema(t, req.target, req.task, req.features, req.labelColumns);
               const balance = req.balance === true && req.task !== 'regression';
-              schema = balance ? { ...built, balanced: true } : built;
-              const plain = encodeTraining(t, schema);
-              encoded = balance ? withBalance(plain, schema) : plain;
+              let s: Schema = balance ? { ...built, balanced: true } : built;
+              const rules = req.task === 'regression' || req.task === 'binary' ? monotoneOf(s, req.monotone) : null;
+              if (rules) s = { ...s, monotone: rules.kept };
+              const plain = encodeTraining(t, s);
+              let all = balance ? withBalance(plain, s) : plain;
+              if (rules) all = { ...all, monotone: rules.list };
+              s = withSeen(s, all);
+              schema = s;
+              const final = s;
+              // A fifth of the rows is set aside now and looked at once, when the models are finished.
+              const split = testSplit(all.y, splitTask(req.task), new Rng(SEED + 1));
+              const part = split ? subset(all, split.dev) : all;
+              dev = { ...part, folds: makeSplits(part.y, splitTask(req.task), new Rng(SEED)) };
+              dropped = all.droppedRows;
+              if (split) kept = { all, test: split.test };
+              const whole = all;
+              complete = (engine, results) => finish(engine, results, {
+                all: whole, dev, test: split ? split.test : null, task: req.task, numClass: numClassOf(req.task, final), schema: final, seed: SEED, ctl, onStep,
+              });
             }
+            const s = schema;
             // Every label trains on its own copy of the rows, in both libraries at once.
-            if (encoded.labels && encoded.x.byteLength * encoded.labels.length * LABEL_COPIES > LABEL_MEMORY) {
-              throw new DataError(`${encoded.labels.length} labels on this much data need more memory than the browser gives a page. Predict fewer labels at once, or use fewer rows or columns.`);
+            if (dev.labels && dev.x.byteLength * dev.labels.length * LABEL_COPIES > LABEL_MEMORY) {
+              throw new DataError(`${dev.labels.length} labels on this much data need more memory than the browser gives a page. Predict fewer labels at once, or use fewer rows or columns.`);
             }
             const engine = await this.engine();
-            const numClass = numClassOf(req.task, schema);
+            const numClass = numClassOf(req.task, s);
             const create = this.deps.createHelper;
             if (create) {
               // Several labels: every label has its own copy of the rows in training.
-              const n = helperCount(this.deps.cores ?? 1, encoded.x.byteLength * (encoded.labels?.length ?? 1));
+              const n = helperCount(this.deps.cores ?? 1, dev.x.byteLength * (dev.labels?.length ?? 1));
               for (let i = 0; i < n; i++) {
-                helpers.push(new RemoteHelper(create(), { type: 'init', e: encoded, task: req.task, numClass, seed: SEED }));
+                helpers.push(new RemoteHelper(create(), { type: 'init', e: dev, task: req.task, numClass, seed: SEED }));
               }
             }
-            const results = await tune(engine, encoded, req.task, numClass, {
+            const results = await tune(engine, dev, req.task, numClass, {
               helpers,
               effort: req.effort,
               seed: SEED,
@@ -157,40 +215,40 @@ export class Handlers {
               discard: () => run.discard,
               onProgress: (p) => {
                 run.phase = p.phase;
+                last = p;
                 post({ type: 'progress', progress: p });
               },
               yieldToEvents: this.deps.yieldToEvents,
               ...(this.deps.budgetMs !== undefined ? { budgetMs: this.deps.budgetMs } : {}),
             });
-            const s = schema;
+            // The helpers hold copies of the data that are no longer needed.
+            for (const h of helpers) h.dispose();
+            helpers.length = 0;
+            run.phase = 'finishing';
+            const candidates = await complete(engine, results);
             const createdAt = new Date().toISOString();
-            const schemas = results.map(() => s);
-            if (history && s.forecast) {
-              // Forecast the held-back end of the history once more, keeping every row with its date.
-              for (const [i, r] of results.entries()) {
-                const b = await backtest(engine, r.engine, encoded, history.fold, r.params, r.rounds, SEED, history, {
-                  now: this.deps.now, yieldToEvents: this.deps.yieldToEvents, stopped: () => run.discard,
-                });
-                r.check = b.check;
-                // The search's own numbers are about the change; these are about the value itself.
-                r.scores = { tuning: r.scores.tuning, mae: b.check.mae };
-                schemas[i] = { ...s, forecast: { ...s.forecast, ...(b.band ? { band: b.band } : {}), ...(Object.keys(b.bands).length > 0 ? { bands: b.bands } : {}) } };
-              }
+            this.trained = candidates.map((c) => buildModelFile(c.result, c.schema, createdAt, c.blend));
+            if (kept && kept.all.source && req.task !== 'multilabel' && candidates.every((c) => c.testPred)) {
+              this.check = {
+                source: Int32Array.from(kept.test, (r) => kept!.all.source![r]!), y: testTruth(kept.all, kept.test),
+                preds: candidates.map((c) => c.testPred!), task: req.task, numOutputs: req.task === 'multiclass' ? numClass : 1,
+              };
             }
-            this.trained = results.map((r, i) => buildModelFile(r, schemas[i]!, createdAt));
             post({
               type: 'trained',
-              results: results.map((r) => ({
-                engine: r.engine,
-                version: r.version,
-                scores: r.scores,
-                trials: r.trials,
-                importance: s.features.map((f, i) => ({ name: f.name, gain: r.importance[i] ?? 0 })),
-                params: r.params,
-                rounds: r.rounds,
-                check: r.check,
+              results: candidates.map((c) => ({
+                engine: c.result.engine,
+                version: c.result.version,
+                scores: c.result.scores,
+                trials: c.result.trials,
+                importance: c.schema.features.map((f, i) => ({ name: f.name, gain: c.result.importance[i] ?? 0 })),
+                params: c.result.params,
+                rounds: c.result.rounds,
+                check: c.result.check,
+                checkedOn: c.checkedOn,
+                ...(c.blend ? { blend: { engine: c.blend.engine, version: c.blend.engineVersion, weight: c.blend.weight } } : {}),
               })),
-              droppedRows: encoded.droppedRows,
+              droppedRows: dropped,
               models: this.trained,
               // Only when the worker acted on a Stop; a Stop it ignored (already finishing) is not early.
               ...(run.cancelled ? { stoppedEarly: true } : {}),
@@ -221,6 +279,18 @@ export class Handlers {
           post({ type: 'predicted', result: forecastNext(engine, m, t) });
           return;
         }
+        case 'compare': {
+          const t = this.requireTable();
+          const c = this.check;
+          const m = this.trained[req.modelIndex];
+          const pred = c?.preds[req.modelIndex];
+          if (!c || !m || !pred) throw new RequestError('Groups can be compared right after training, on the rows that were set aside. Train again to compare.');
+          const col = t.columns[t.headers.indexOf(req.column)];
+          if (!col) throw new RequestError(`The column "${req.column}" is not in the loaded data.`);
+          const cells = Array.from(c.source, (r) => col[r] ?? '');
+          post({ type: 'compared', id: req.id, summary: compareGroups(req.column, cells, c.y, pred, c.task, c.numOutputs, thresholdOf(m.schema), c.task === 'binary' ? (m.schema.classLabels[1] ?? null) : null) });
+          return;
+        }
         case 'predictOne': {
           const m = this.modelFor(req.modelIndex);
           const engine = await this.engine();
@@ -243,7 +313,7 @@ export class Handlers {
       }
       const r = toErrorResponse(e, schema);
       // A failed side question (a graph, a row typed by hand) must not end whatever else is going on.
-      post(r.type === 'error' && !r.fatal && (req.type === 'predictOne' || req.type === 'describe') ? { ...r, aside: true } : r);
+      post(r.type === 'error' && !r.fatal && (req.type === 'predictOne' || req.type === 'describe' || req.type === 'compare') ? { ...r, aside: true } : r);
     }
   }
 
@@ -274,10 +344,11 @@ export class Handlers {
 }
 
 /** How a later history file must be read for this forecasting model: its dates and decimal commas. */
-function readingOf(t: Table, target: string, h: TrainingTable): { reading: Reading } {
-  const used = new Set([target, ...h.spec.carried]);
-  const dates: Reading['dates'] = { [h.spec.date]: h.spec.order };
-  for (const name of h.spec.carried) {
+function readingOf(t: Table, target: string, spec: ForecastSpec): { reading: Reading } {
+  const others = [...spec.carried, ...(spec.known ?? [])];
+  const used = new Set([target, ...others]);
+  const dates: Reading['dates'] = { [spec.date]: spec.order };
+  for (const name of others) {
     const source = t.derived?.[name];
     const order = source === undefined ? undefined : t.reading?.dates[source];
     if (source !== undefined && order) dates[source] = order;

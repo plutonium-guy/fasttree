@@ -4,7 +4,7 @@ import type { Dispatch } from './App';
 import { DataCharts } from './DataCharts';
 import { FilterPanel } from './FilterPanel';
 import { MAX_HORIZON } from '../data/forecast';
-import { alsoChosen, alsoOptions, canForecast, dateColumns, forecastChoice, seriesOptions, canTrain, featureChoices, featureKind, taskOptions, type AppState, type FeatureKind } from './state';
+import { canRule, knownOptions, alsoChosen, alsoOptions, canForecast, dateColumns, forecastChoice, seriesOptions, canTrain, featureChoices, featureKind, taskOptions, type AppState, type FeatureKind } from './state';
 
 const TASK_LABELS: Record<Task, string> = {
   regression: 'a number',
@@ -288,12 +288,46 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
                   <span class="hint">steps. A step is the distance between two rows of a history: a day in daily data, a month in monthly data.</span>
                 </div>
                 <p class="hint">
-                  It forecasts every step up to that one, each from values at least that many steps old, so choose
-                  the look-ahead you need and no more. Steps are rows: daily data without weekends is read as
-                  working days, and missing dates should be filled first. The ticked
-                  columns below are used as they were that many steps earlier; the date’s own month, weekday and so on
-                  are those of the day being forecast.
+                  It forecasts every step up to that one; near steps get models of their own, so they use the newest
+                  values. Daily data without weekends is read as working days. A missing date is filled with the value
+                  before it: if a missing day means zero, put the zero in the file. The ticked columns below are used
+                  as they were at the time the forecast is made; the date’s own month, weekday and so on are those of
+                  the day being forecast.
                 </p>
+                {(() => {
+                  const f = forecastChoice(state);
+                  const options = f ? knownOptions(state, f.date, f.series) : [];
+                  if (!f || options.length === 0) return null;
+                  const chosen = new Set(f.known ?? []);
+                  return (
+                    <fieldset class="known" disabled={locked}>
+                      <legend>Known in advance</legend>
+                      <p class="hint">
+                        Tick a column only if you will really have its values for the dates being forecast: a planned
+                        price, a promotion, a holiday. The model then uses the value of the day itself. To forecast,
+                        add rows after the end of the history with the date and these columns filled in, and
+                        “{state.target}” left empty.
+                      </p>
+                      {options.map((name) => (
+                        <div class="column-choice" key={name}>
+                          <input
+                            id={`known-${name}`}
+                            type="checkbox"
+                            data-testid={`known-${name}`}
+                            checked={chosen.has(name)}
+                            onChange={(e) => {
+                              const rest = (state.forecast.known ?? []).filter((x) => x !== name);
+                              dispatch({ type: 'forecastChanged', change: { known: e.currentTarget.checked ? [...rest, name] : rest } });
+                            }}
+                          />
+                          <label for={`known-${name}`}>
+                            <span class="column-name">{name}</span>
+                          </label>
+                        </div>
+                      ))}
+                    </fieldset>
+                  );
+                })()}
               </>
             )}
           </div>
@@ -385,9 +419,42 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
               </div>
               <p class="hint">
                 Rows with a rare answer then count for more, so the model misses fewer of them, at the price of more
-                false alarms. The chances it gives lean towards rare answers and are no longer true frequencies.
+                false alarms. For two answers with enough rows, the chances it gives are corrected afterwards so
+                that they are true frequencies again; otherwise they lean towards rare answers.
               </p>
             </>
+          )}
+
+          {canRule(state) && featureChoices(state).some((f) => f.kind === 'numeric') && (
+            <details class="fold" data-testid="rules">
+              <summary data-testid="rules-toggle">Rules the model must follow</summary>
+              <div class="fold-body">
+                <p class="hint">
+                  For a number column, you can demand that a higher value never lowers, or never raises,{' '}
+                  {state.task === 'binary' && state.detection?.ok && state.detection.classLabels.length === 2
+                    ? `the chance of “${[...state.detection.classLabels].sort()[1]}”`
+                    : 'the predicted number'}
+                  , everything else being equal. Use it where you know the direction and need the model to respect it
+                  (a higher income must never look riskier). It usually costs a little accuracy.
+                </p>
+                {featureChoices(state).filter((f) => f.kind === 'numeric').map((f) => (
+                  <div class="field-row" key={f.name}>
+                    <label for={`rule-${f.name}`}>{f.name}</label>
+                    <select
+                      id={`rule-${f.name}`}
+                      data-testid={`rule-${f.name}`}
+                      disabled={locked}
+                      value={String(state.rules[f.name] ?? 0)}
+                      onChange={(e) => dispatch({ type: 'ruleChosen', name: f.name, rule: Number(e.currentTarget.value) as 0 | 1 | -1 })}
+                    >
+                      <option value="0">free</option>
+                      <option value="1">higher never lowers it</option>
+                      <option value="-1">higher never raises it</option>
+                    </select>
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
 
           <h3 id="step-effort">How long it searches</h3>

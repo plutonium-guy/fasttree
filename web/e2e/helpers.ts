@@ -86,15 +86,18 @@ export function columnCheckbox(page: Page, name: string): Locator {
     .getByRole('checkbox');
 }
 
-/** Waits for training to finish and both engines to be on the leaderboard. */
+/** Waits for training to finish and both engines to be on the leaderboard. Returns the text of each row. */
 export async function waitForResults(page: Page): Promise<string[]> {
   const rows = byId(page, 'leaderboard-row');
-  await expect(rows).toHaveCount(2, { timeout: TRAINING_TIMEOUT });
-  await expect(byId(page, 'progress')).toBeHidden();
   // The plain-words verdict is what the person sees first; the scores are one click away.
-  await expect(byId(page, 'quality')).toBeVisible();
+  await expect(byId(page, 'quality')).toBeVisible({ timeout: TRAINING_TIMEOUT });
+  await expect(byId(page, 'progress')).toBeHidden();
   await openDetails(page);
+  // Each library's best model, and above them a mix of the two when mixing did better.
+  const count = await rows.count();
+  expect(count === 2 || count === 3).toBe(true);
   const texts = await rows.allTextContents();
+  if (count === 3) expect(texts[0]).toContain('Mix');
   expect(texts.some((t) => t.includes('XGBoost 3.4.2'))).toBe(true);
   expect(texts.some((t) => t.includes('LightGBM 4.7.0'))).toBe(true);
   return texts;

@@ -58,7 +58,9 @@ describe('several labels in one column', () => {
     if (best.check?.kind !== 'labels') throw new Error('kind');
     expect(best.check.tables).toHaveLength(3);
     // Every row is counted once per label.
-    for (const t of best.check.tables) expect(t.flat().reduce((x, y) => x + y, 0)).toBe(400);
+    // ...of the fifth of the rows that was set aside.
+    expect(best.checkedOn).toEqual({ kind: 'test', rows: 80 });
+    for (const t of best.check.tables) expect(t.flat().reduce((x, y) => x + y, 0)).toBe(80);
 
     const model = trained.models[0]!;
     expect(model.schema).toMatchObject({ task: 'multilabel', classLabels: ['big', 'odd', 'top'], labelSource: { kind: 'cell', separator: ';' } });
@@ -146,17 +148,23 @@ describe('rare answers and the cut-off', () => {
       const trained = await send(h, { type: 'train', target: 'fraud', task: 'binary', features: FEATURES, effort: 'quick', ...(balance ? { balance: true } : {}) }, 'trained');
       const check = trained.results[0]!.check;
       if (check?.kind !== 'table' || !check.cut) throw new Error('kind');
-      expect(check.cut.pos + check.cut.neg).toBe(1500);
+      expect(check.cut.pos + check.cut.neg).toBe(300);
       expect(tableAt(check.cut, 0.5)).toEqual(check.counts);
-      return { caught: check.counts[1]![1]!, pos: check.cut.pos, model: trained.models[0]! };
+      const model = trained.models[0]!;
+      // What it answers at the cut-off it is saved with.
+      return { caught: tableAt(check.cut, model.schema.threshold ?? 0.5)[1]![1]!, pos: check.cut.pos, model };
     };
     const plain = await found(false);
     const weighted = await found(true);
     expect(plain.model.schema.balanced).toBeUndefined();
     expect(weighted.model.schema.balanced).toBe(true);
+    // Its chances are corrected back to true frequencies, and the cut-off is the one training aimed at.
+    expect(weighted.model.schema.calibration).toBeDefined();
+    expect(weighted.model.schema.threshold).toBeLessThan(0.4);
+    expect(plain.model.schema.threshold).toBeUndefined();
     expect(weighted.caught).toBeGreaterThan(plain.caught);
     expect(weighted.caught).toBeGreaterThan(0.4 * weighted.pos);
-    expect(rawModelDownload(weighted.model).note).toMatch(/rare answers weighted up/);
+    expect(rawModelDownload(weighted.model).note).toMatch(/rare answers weighted up.*the correction above undoes that/);
   }, 90_000);
 
   it('a cut-off chosen by hand changes the answers, not the chances', async () => {

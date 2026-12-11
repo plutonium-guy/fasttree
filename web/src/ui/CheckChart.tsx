@@ -1,6 +1,7 @@
 // The model's answers next to the true ones, on rows it had not seen.
 import { useState } from 'preact/hooks';
 import { CUT_STEPS, tableAt, type CutCurve, type HoldoutCheck } from '../tuner/metrics';
+import { Profit, Reliability, ScorecardTable } from './Finance';
 import { BacktestChart } from './ForecastChart';
 import { plainNumber } from './state';
 
@@ -186,7 +187,7 @@ function Grid({ counts, labels }: { counts: number[][]; labels: string[] }) {
 }
 
 /** Two answers: where to draw the line between them, and what each choice costs. */
-function Cutoff({ cut, labels, threshold, balanced, onThreshold }: { cut: CutCurve; labels: string[]; threshold: number; balanced: boolean; onThreshold: (v: number) => void }) {
+function Cutoff({ cut, labels, threshold, balanced, corrected, onThreshold }: { cut: CutCurve; labels: string[]; threshold: number; balanced: boolean; corrected: boolean; onThreshold: (v: number) => void }) {
   const yes = labels[1] ?? 'the second answer';
   // While dragging only the numbers here follow; the model is told once the slider is let go.
   const [dragged, setDragged] = useState<number | null>(null);
@@ -227,22 +228,24 @@ function Cutoff({ cut, labels, threshold, balanced, onThreshold }: { cut: CutCur
             Back to 50%
           </button>
         )}
-        {balanced && ' This model was trained to pay more attention to rare answers, so its chances already lean towards them.'}
+        {balanced && !corrected && ' This model was trained to pay more attention to rare answers, so its chances already lean towards them.'}
+        {balanced && corrected && ' This model was trained to pay more attention to rare answers. Its chances have been corrected back to true frequencies, and the cut-off it starts with is the one that training aimed at.'}
       </p>
     </div>
   );
 }
 
 /** Class answers: per answer how many rows were found, the grid of true against given, and the cut-off for two answers. */
-function Table({ check, labels, threshold, balanced, onThreshold }: {
-  check: Extract<HoldoutCheck, { kind: 'table' }>; labels: string[]; threshold: number; balanced: boolean; onThreshold?: (v: number) => void;
+function Table({ check, labels, threshold, balanced, corrected, onThreshold }: {
+  check: Extract<HoldoutCheck, { kind: 'table' }>; labels: string[]; threshold: number; balanced: boolean; corrected: boolean; onThreshold?: (v: number) => void;
 }) {
+  const yes = labels[1] ?? 'the second answer';
   const counts = check.cut ? tableAt(check.cut, threshold) : check.counts;
   const rows = answerRows(counts, labels).filter((r) => r.total > 0).sort((a, b) => b.total - a.total);
   const shown = rows.slice(0, 12);
   return (
     <div class="check" data-testid="check-chart">
-      {check.cut && onThreshold && <Cutoff cut={check.cut} labels={labels} threshold={threshold} balanced={balanced} onThreshold={onThreshold} />}
+      {check.cut && onThreshold && <Cutoff cut={check.cut} labels={labels} threshold={threshold} balanced={balanced} corrected={corrected} onThreshold={onThreshold} />}
       <Scores rows={shown} what="Answer" testid="class-scores" />
       <p class="hint">
         Rows the model had not seen. “Found”: of the rows with this answer, how many it got. “Right when it says so”:
@@ -250,6 +253,9 @@ function Table({ check, labels, threshold, balanced, onThreshold }: {
         {rows.length > shown.length ? ` The ${shown.length} most common answers are shown.` : ''}
       </p>
       {counts.length <= GRID_MAX && <Grid counts={counts} labels={labels} />}
+      {check.cut && onThreshold && <Profit cut={check.cut} yes={yes} threshold={threshold} onThreshold={onThreshold} />}
+      {check.card && <ScorecardTable card={check.card} yes={yes} />}
+      {check.reliability && <Reliability bins={check.reliability} yes={yes} corrected={corrected} balanced={balanced} />}
     </div>
   );
 }
@@ -268,11 +274,11 @@ function Labels({ check, labels }: { check: Extract<HoldoutCheck, { kind: 'label
   );
 }
 
-export function CheckChart({ check, target, labels, threshold = 0.5, balanced = false, onThreshold }: {
-  check: HoldoutCheck; target: string; labels: string[]; threshold?: number; balanced?: boolean; onThreshold?: (v: number) => void;
+export function CheckChart({ check, target, labels, threshold = 0.5, balanced = false, corrected = false, onThreshold }: {
+  check: HoldoutCheck; target: string; labels: string[]; threshold?: number; balanced?: boolean; corrected?: boolean; onThreshold?: (v: number) => void;
 }) {
   if (check.kind === 'points') return <Points check={check} target={target} />;
   if (check.kind === 'labels') return <Labels check={check} labels={labels} />;
   if (check.kind === 'backtest') return <BacktestChart check={check} target={target} />;
-  return <Table check={check} labels={labels} threshold={threshold} balanced={balanced} {...(onThreshold ? { onThreshold } : {})} />;
+  return <Table check={check} labels={labels} threshold={threshold} balanced={balanced} corrected={corrected} {...(onThreshold ? { onThreshold } : {})} />;
 }

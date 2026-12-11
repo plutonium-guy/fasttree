@@ -53,7 +53,7 @@ const LGB_TASK: Record<Task, [string, string]> = {
   multilabel: ['binary', 'binary_logloss'],
 };
 
-export function engineParams(engine: EngineName, task: Task, numClass: number, p: Params, seed: number): Record<string, string | number> {
+export function engineParams(engine: EngineName, task: Task, numClass: number, p: Params, seed: number, monotone?: number[]): Record<string, string | number> {
   const out: Record<string, string | number> = {};
   const specs = SPACES[engine];
   for (const [k, v] of Object.entries(p)) {
@@ -71,5 +71,8 @@ export function engineParams(engine: EngineName, task: Task, numClass: number, p
     });
   }
   if (task === 'multiclass') out.num_class = numClass;
+  if (monotone && monotone.some((v) => v !== 0)) {
+    out.monotone_constraints = engine === 'xgboost' ? `(${monotone.join(',')})` : monotone.join(',');
+  }
   return out;
 }

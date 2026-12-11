@@ -4,6 +4,7 @@ import { classLabelsOf, isMissing, labelsOfCell, parseNumber, severalLabels, usa
 import type { ForecastSpec } from './forecast';
 import type { Reading } from './reading';
 import type { Fold } from './split';
+import type { Calibration } from '../tuner/metrics';
 
 export interface FeatureSpec {
   name: string;
@@ -11,7 +12,15 @@ export interface FeatureSpec {
   categories?: string[];
   /** A usual value in the training data (the middle number, or the most common text), as a starting point for typing a row in by hand. */
   typical?: string;
+  /** How the training rows were spread over this column, to tell later whether new data looks different (see data/drift.ts). */
+  seen?: Seen;
 }
+/**
+ * Numbers: `edges` cut the training values into bins of about equal size; `shares` has one entry
+ * per bin and a last one for empty cells. Categories: one share per category, in `categories`
+ * order, and a last one for empty or unknown cells.
+ */
+export interface Seen { edges?: number[]; shares: number[] }
 export interface Schema {
   target: string;
   task: Task;
@@ -34,6 +43,10 @@ export interface Schema {
    * and what the model gives is the change since `horizon` steps before.
    */
   forecast?: ForecastSpec;
+  /** Two answers only: the correction that turns the model's chance into how often the answer is true. */
+  calibration?: Calibration;
+  /** Columns the model was made to follow in one direction: 1 = a higher value never lowers the prediction (or the chance of the second answer), -1 = never raises it. */
+  monotone?: Record<string, 1 | -1>;
 }
 /** One yes/no question of a several-labels task: 1 where the row has the label. */
 export interface LabelTarget { y: Float32Array; weights?: Float32Array }
@@ -48,6 +61,10 @@ export interface Encoded {
   labels?: LabelTarget[];
   /** How to split the rows for validation, where a random split would be wrong (forecasting: the latest rows check). */
   folds?: Fold[];
+  /** Per feature: 1, -1 or 0, the direction the model must keep to. */
+  monotone?: number[];
+  /** The table row each row came from. */
+  source?: Int32Array;
 }
 
 export class DataError extends Error {
@@ -199,7 +216,7 @@ function encodeLabels(t: Table, s: Schema): Encoded {
     }
   });
   const m = featureMatrix(t, s, keep, rows);
-  return { x: m.x, y: ys[rarest]!, rows, cols: m.cols, catIdx: m.catIdx, droppedRows: t.rows - rows, labels: ys.map((y) => ({ y })) };
+  return { x: m.x, y: ys[rarest]!, rows, cols: m.cols, catIdx: m.catIdx, droppedRows: t.rows - rows, labels: ys.map((y) => ({ y })), source: Int32Array.from(keep) };
 }
 
 /** One weight per row so that every answer counts the same in total: rows / (answers * rows with that answer). */
@@ -301,7 +318,7 @@ export function encodeTraining(t: Table, s: Schema): Encoded {
   }
   const rows = keep.length;
   const m = featureMatrix(t, s, keep, rows);
-  return { x: m.x, y: Float32Array.from(yv), rows, cols: m.cols, catIdx: m.catIdx, droppedRows: t.rows - rows };
+  return { x: m.x, y: Float32Array.from(yv), rows, cols: m.cols, catIdx: m.catIdx, droppedRows: t.rows - rows, source: Int32Array.from(keep) };
 }
 
 export function encodeFeatures(t: Table, s: Schema) {
@@ -328,4 +345,31 @@ export function pick(v: Float32Array, idx: Int32Array): Float32Array {
 /** What is trained on: each label of a several-labels task, or the one answer column. */
 export function targetsOf(e: Encoded): LabelTarget[] {
   return e.labels ?? [{ y: e.y, ...(e.weights ? { weights: e.weights } : {}) }];
+}
+
+/** The rows `idx` of the data, with everything that goes row by row. Folds are not carried over. */
+export function subset(e: Encoded, idx: Int32Array): Encoded {
+  const { folds: _folds, ...rest } = e;
+  return {
+    ...rest,
+    x: takeRows(e, idx).x,
+    y: pick(e.y, idx),
+    rows: idx.length,
+    ...(e.weights ? { weights: pick(e.weights, idx) } : {}),
+    ...(e.labels ? { labels: e.labels.map((l) => ({ y: pick(l.y, idx), ...(l.weights ? { weights: pick(l.weights, idx) } : {}) })) } : {}),
+    ...(e.source ? { source: Int32Array.from(idx, (r) => e.source![r]!) } : {}),
+  };
+}
+
+/** The directions asked for, per feature; only number columns can have one. */
+export function monotoneOf(s: Schema, rules: Record<string, 1 | -1> | undefined): { list: number[]; kept: Record<string, 1 | -1> } | null {
+  if (!rules) return null;
+  const kept: Record<string, 1 | -1> = {};
+  const list = s.features.map((f) => {
+    const r = rules[f.name];
+    if (f.kind !== 'numeric' || (r !== 1 && r !== -1)) return 0;
+    kept[f.name] = r;
+    return r;
+  });
+  return list.some((v) => v !== 0) ? { list, kept } : null;
 }

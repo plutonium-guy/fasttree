@@ -97,10 +97,12 @@ describe('Handlers: the full flow', () => {
     expect(progress.some((p) => p.phase === 'finishing')).toBe(true);
     const t = last(tr);
     if (t.type !== 'trained') throw new Error(JSON.stringify(t));
-    expect(t.models).toHaveLength(2);
-    expect(t.results).toHaveLength(2);
+    // Each library's best model, and before them a mix of the two when mixing did better.
+    expect(t.models.length).toBe(t.results.length);
+    expect(t.results.filter((r) => !r.blend)).toHaveLength(2);
+    expect(t.results.slice(1).every((r) => !r.blend)).toBe(true);
     expect(t.droppedRows).toBe(0);
-    expect(t.results.map((r) => r.engine).sort()).toEqual(['lightgbm', 'xgboost']);
+    expect(t.results.filter((r) => !r.blend).map((r) => r.engine).sort()).toEqual(['lightgbm', 'xgboost']);
     t.results.forEach((r, i) => {
       expect(t.models[i]!.engine).toBe(r.engine);
       expect(r.version).toBe(r.engine === 'xgboost' ? '3.4.2' : '4.7.0');
@@ -240,7 +242,7 @@ describe('Handlers: cancel', () => {
     expect(sent).toBe(true);
     const t = last(rs);
     if (t.type !== 'trained') throw new Error(JSON.stringify(t));
-    expect(t.models).toHaveLength(2);
+    expect(t.models.filter((m) => !m.blend)).toHaveLength(2);
   }, 60_000);
 
   it('other requests during training get a non-fatal error', async () => {

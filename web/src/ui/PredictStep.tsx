@@ -2,6 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { Dispatch } from './App';
 import { DATA_ACCEPT, chooseFile } from './open';
+import { PSI_LARGE, PSI_SOME } from '../data/drift';
 import { stepWords } from '../data/forecast';
 import { NextChart } from './ForecastChart';
 import { TryOne } from './TryOne';
@@ -58,6 +59,7 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
             {schema.target}”{spec.series !== null ? `, “${spec.series}”` : ''}
             {spec.carried.length > 0 ? ` and ${spec.carried.map((c) => `“${c}”`).join(', ')}` : ''}: at least{' '}
             {spec.horizon} dated rows{spec.series !== null ? ' per series' : ''}, more is better.
+            {(spec.known ?? []).length > 0 && ` After the end of the history, add a row per date to forecast with ${spec.known!.map((c) => `“${c}”`).join(', ')} filled in and “${schema.target}” left empty.`}
           </p>
           {onScreen && resultsAreStale(state) && (
             <p class="warning">The rows on screen have changed since this model was trained; the forecast starts from the rows shown now.</p>
@@ -105,18 +107,19 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                   {p.forecast.seriesCount > 1 ? ` for ${p.forecast.seriesCount} series` : ''}: the next {p.forecast.ahead}.
                 </p>
                 <NextChart view={p.forecast} />
-                {(p.forecast.gaps > 0 || p.forecast.short > 0 || p.forecast.dropped > 0) && (
+                {(p.forecast.gaps > 0 || p.forecast.short > 0 || p.forecast.dropped > 0 || p.forecast.blind > 0 || p.forecast.filled > 0) && (
                   <p class="warning" data-testid="forecast-warning">
                     {p.forecast.dropped > 0 && `${p.forecast.dropped.toLocaleString('en-US')} ${p.forecast.dropped === 1 ? 'row' : 'rows'} of the history had no readable date or value and ${p.forecast.dropped === 1 ? 'was' : 'were'} left out. `}
                     {p.forecast.gaps > 0 && `${p.forecast.gaps.toLocaleString('en-US')} ${p.forecast.gaps === 1 ? 'date is' : 'dates are'} missing inside the history; steps are counted in rows, so the dates of this forecast may be off by that much. `}
+                    {p.forecast.filled > 0 && `${p.forecast.filled.toLocaleString('en-US')} missing ${p.forecast.filled === 1 ? 'date was' : 'dates were'} filled with the value before ${p.forecast.filled === 1 ? 'it' : 'them'}. `}
+                    {p.forecast.blind > 0 && `${p.forecast.blind.toLocaleString('en-US')} of the forecast ${p.forecast.blind === 1 ? 'dates has' : 'dates have'} no value for ${p.forecast.known.map((c) => `“${c}”`).join(', ')}, which the model takes as known in advance: add rows for those dates after the end of the history, with “${p.forecast.target}” left empty. `}
                     {p.forecast.short > 0 && `${p.forecast.short === 1 ? 'A history is' : `${p.forecast.short} histories are`} shorter than what the model looks back over, so part of what it learned from is empty here.`}
                   </p>
                 )}
                 <p class="hint">
                   A forecast is the model’s best guess from the pattern so far. It knows nothing of what has not
-                  happened before. Every step is forecast from values at least {ahead} old, so the nearest steps do not
-                  use the very latest values. The shaded range, where shown, is how far off it was on the held-back
-                  history, not a promise.
+                  happened before. The shaded range, where shown, is how far off it was on the held-back history at
+                  that distance, not a promise.
                 </p>
               </>
             ) : (
@@ -135,6 +138,51 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                 {p.unseenCategories === 1 ? 'value was a category' : 'values were categories'} the model never saw in
                 training, so {p.unseenCategories === 1 ? 'it was' : 'they were'} treated as missing.
               </p>
+            )}
+            {p.drift && p.drift.features[0] && (
+              <div data-testid="drift">
+                {p.drift.features[0].psi >= PSI_LARGE ? (
+                  <p class="warning" data-testid="drift-warning">
+                    This file looks different from the rows the model learned from: {p.drift.features.filter((f) => f.psi >= PSI_LARGE).slice(0, 5).map((f) => `“${f.name}”`).join(', ')}{' '}
+                    {p.drift.features.filter((f) => f.psi >= PSI_LARGE).length === 1 ? 'has' : 'have'} moved a lot. Its answers here deserve less
+                    trust; if this is how the data now looks, train again on newer rows.
+                  </p>
+                ) : (
+                  <p class="hint" data-testid="drift-ok">
+                    {p.drift.features[0].psi >= PSI_SOME
+                      ? `The file looks much like the rows the model learned from; “${p.drift.features[0].name}” has moved a little.`
+                      : 'The file looks like the rows the model learned from.'}
+                  </p>
+                )}
+                <details class="fold">
+                  <summary data-testid="drift-toggle">How far each column has moved</summary>
+                  <div class="fold-body">
+                    <table class="check-table" data-testid="drift-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">Column</th>
+                          <th scope="col">Stability index</th>
+                          <th scope="col">Reading</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {p.drift.features.slice(0, 20).map((f) => (
+                          <tr key={f.name}>
+                            <th scope="row">{f.name}</th>
+                            <td>{f.psi.toFixed(3)}</td>
+                            <td>{f.psi >= PSI_LARGE ? 'moved a lot' : f.psi >= PSI_SOME ? 'moved a little' : 'the same'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <p class="hint">
+                      The population stability index compares how {p.drift.rows.toLocaleString('en-US')} rows of this file are spread over
+                      each column with the training rows: under 0.1 nothing to see, from 0.25 a clear change. It says
+                      the inputs moved, not whether the answers are wrong.
+                    </p>
+                  </div>
+                </details>
+              </div>
             )}
             {p.unparsedNumbers > 0 && (
               <p class="warning">

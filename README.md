@@ -36,7 +36,13 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    the box, say which column holds the dates, whether the file holds several histories (one per
    shop, product, account…), and how many steps to look ahead. The model then learns from
    earlier values of the column and is checked on the latest fifth of the history, which it never
-   sees while learning.
+   sees while learning. Columns whose future values you will really have (a planned price, a
+   promotion, a holiday) can be ticked as **known in advance**: add rows after the end of the
+   history with the date and those columns filled in and the value left empty.
+
+   **Rules the model must follow.** For a number column you can demand that a higher value never
+   lowers, or never raises, the answer (a higher income must never look riskier). The libraries
+   enforce it while they grow the trees.
 
    Before training the page points out what is **worth a look**: a column that gives the answer
    away almost exactly (often one that is only filled in once the answer is known), very few
@@ -68,24 +74,34 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    answer, how many of its rows were found and how often the model was right when it gave that
    answer, plus the grid of true against given answers (up to six answers). For two answers a
    slider sets **from which chance the second answer is given**, showing at once how many rows
-   that finds and how many false alarms it costs; the choice is saved with the model. Then a chart of the columns it paid most attention to.
+   that finds and how many false alarms it costs; the choice is saved with the model.
+   **Choose the cut-off by money** takes what a catch is worth and what a false alarm and a miss
+   cost, and shows which cut-off would have earned most. **Scorecard numbers** gives KS, Gini and
+   the rows in tenths by score with lift; **Do its chances come true?** sets the chances it gave
+   against how often the answer was true. **Compare groups** takes any column (a region, an age
+   band) and shows, per group, how often the model is right, whom it gives the answer to and whom
+   it wrongly flags. Then a chart of the columns it paid most attention to. **Download a report**
+   writes all of this, with the settings and the limits, as one HTML page that prints.
    After a change (a filter, other columns) and a second training, the earlier result is shown
    next to the new one. **Save the model to a file** writes a
-   `.fasttree.json` file. **Scores, both models and the settings used** unfolds one row per
+   `.fasttree.json` file. **Scores, every model and the settings used** unfolds one row per
    library with its validation score (RMSE for numbers, log loss for classes, plus MAE and R², or
    accuracy and AUC), the number of settings tried, **Raw model for Python** (the library's own
    model file), and the ranges searched with the settings chosen. **Change something and train
    again** brings the choices back.
    For a forecast the picture is the held-back end of the history next to what the model would
    have forecast for it, and the sentence compares its misses with simply repeating the value
-   from that many steps earlier.
+   from that many steps earlier. Below it, the held-back part period by period (for each the
+   model had learned only from the dates before it) and the miss per number of steps ahead.
 5. **Use the model.** A forecasting model gives the next steps after the end of a history: the
    data on screen, or a newer file with the same columns. You get a chart per series and a file
    with the date, the forecast and the range it usually lands in. For other models: **Try one by hand**: type the values of one row and the answer appears at
    once, with **why**: which columns moved it and by how much (exact SHAP values computed by the
    library itself). For a whole file, choose a CSV, Excel or Parquet file with the same feature
    columns (order does not matter, extra
-   columns are ignored, the target column may be missing). You get the same file back with a
+   columns are ignored, the target column may be missing). The page compares the file with the
+   rows the model learned from and says when a column has moved (population stability index), a
+   sign that the answers deserve less trust. You get the same file back with a
    `prediction` column added, plus `probability` for yes/no targets or one `probability_<class>`
    column per class. For a yes/no target the page says whose chance it is, as in
    `The "probability" column is the chance of "yes".` Tick the box to also get a `why` column
@@ -162,17 +178,30 @@ What has been measured:
   at least 5 rows with it and 5 without. A label is given from a chance of 50% on; the slider
   is for two-answer models only. The raw model download is a JSON list of library models, one
   per label.
-- **Rare answers weighted up.** The chances such a model gives lean towards rare answers and
-  are not true frequencies; its log loss is the weighted one.
+- **Rare answers weighted up.** For two answers with at least 200 rows the chances are corrected
+  back to true frequencies afterwards; for several categories or labels, and for small files,
+  they lean towards rare answers. The log loss shown is the weighted one.
+- **The final check.** With fewer than 200 rows nothing is set aside, and the numbers come from
+  the rows the settings were chosen on (the page says so). The mix of the two libraries and the
+  correction of chances are chosen on validation rows, never on the rows set aside.
+- **Comparing groups** works right after training, on the rows set aside, while the data is
+  still on the page; not for a model loaded from a file, not for forecasts. It shows gaps; it
+  does not prove or disprove fairness.
+- **Moved data.** The stability index says the inputs changed, not that the answers are wrong;
+  it needs 50 rows and is not computed for forecasts or for models saved by an earlier version.
+- **Rules** are for number columns of number and yes/no models, not for categories, several
+  labels or forecasts.
 - **Why an answer.** For categories the amounts are in the model's own score (log-odds), so the
   page shows direction and relative size, not units.
-- **Forecasting.** One row per date in each series, evenly spaced (days, weeks, months; times of
-  day are not used). A step is one row; gaps are not filled, so a missing date shifts what "7
-  back" means. One model serves every step up to the look-ahead and uses only values at least
-  that many steps old, so the nearest steps are forecast more cautiously than they could be.
-  The range is the 10th to 90th percentile of the misses on the held-back history, the same for
-  every step. Other columns are used as they were at the time of the forecast, not as planned
-  future values (a known future promotion cannot be given). Classification over time is not
+- **Forecasting.** One row per date in each series, evenly spaced (days, working days, weeks,
+  months; times of day are not used). A missing date is filled with the value before it, which
+  is wrong where a missing day means zero: put the zero in the file. There is no holiday
+  calendar; give holidays as a column known in advance. Up to 8 look-aheads get a model of their
+  own (4 on large data); a step in between uses the next one up. The range is the 10th to 90th
+  percentile of the misses on the held-back history at that distance, not a guarantee. A column
+  known in advance needs its future values in the file, or the forecast says what it lacked.
+  Earlier values enter as differences, so a model cannot learn that a value is high in absolute
+  terms, only against its recent past. Classification over time is not
   offered. A forecast extends past patterns: it knows nothing of events that have not happened
   before, and for prices on a market it will rarely beat repeating the last value; the page
   says so when that is the case.
@@ -188,12 +217,23 @@ What has been measured:
   log loss (`binary:logistic`, `binary`). Several categories: multi-class log loss
   (`multi:softprob`, `multiclass`). Several labels: one two-answer model per label; a trial
   trains them all and is scored by their mean log loss.
-- **Forecasts.** The history becomes ordinary rows: the value H, H+1, … steps back (H is the
-  look-ahead), averages over 3, 7, 14 and 28 steps ending H back, the last change, the other
-  columns as they were H back, the calendar of the date itself, and the series. The model
-  predicts the change since H steps back, so a series that keeps rising can be followed beyond
-  the values seen in training. Validation is one split in time: the latest 20% of the dates.
-- **Validation.** Under 2,000 rows: 5-fold cross-validation; otherwise one 80/20 hold-out split.
+- **Forecasts.** The history becomes ordinary rows: the values H+1, H+2, … steps back (H is the
+  look-ahead) and averages over 3, 7, 14 and 28 steps ending H back, all as differences from the
+  value H back; the last change; the other columns as they were H back; columns known in advance
+  as on the day itself; the calendar of the date; and the series. The model predicts the change
+  since H steps back, so a series that keeps rising can be followed beyond the values seen in
+  training. The latest 20% of the dates are held back for the check and, of the rest, the latest
+  20% choose the settings. The search runs for the longest look-ahead; each shorter one takes the
+  better of those settings and the library's defaults. The check walks through the held-back
+  part in up to 3 periods, refitting before each on the dates before it.
+- **Rows set aside.** With 200 rows or more, 20% (stratified for classification) are set aside
+  before the search and used once: every number, chart and table in the results comes from
+  them. The search never sees them; the final models are then refit on all rows.
+- **Corrected chances.** For two answers, a logistic correction (Platt) is fitted on the
+  validation predictions of the best trial and saved with the model.
+- **The mix.** The two libraries' answers are averaged with the share, in tenths, that gives the
+  lowest validation loss; the mix is offered when that beats both alone by more than 0.1%.
+- **Validation.** Of the remaining rows, under 2,000: 5-fold cross-validation; otherwise one 80/20 hold-out split.
   Splits are stratified for classification. The splits and the samplers are seeded (42), but
   because the search is limited by time, the number of settings tried, and so the final model, can
   differ between runs and between machines.
@@ -208,9 +248,10 @@ What has been measured:
 - **Searched ranges.** XGBoost (`tree_method=hist`): `eta`, `max_depth`, `min_child_weight`,
   `subsample`, `colsample_bytree`, `lambda`, `alpha`, `gamma`. LightGBM: `learning_rate`,
   `num_leaves`, `min_data_in_leaf`, `feature_fraction`, `bagging_fraction`, `lambda_l1`,
-  `lambda_l2`. The results (under "Scores, both models and the settings used") list the exact ranges.
+  `lambda_l2`. The results (under "Scores, every model and the settings used") list the exact ranges.
 - **Final model.** After the budget, each library's best settings are refit on all rows with the
-  best round count found in validation ("Finishing"). The leaderboard shows validation scores.
+  best round count found in validation ("Finishing"). The leaderboard shows the validation loss
+  the search aimed at, and the scores on the rows set aside.
   Tuning optimises RMSE for numbers and log loss for classes.
 
 ## The model files
@@ -218,7 +259,10 @@ What has been measured:
 **`<target>-<engine>.fasttree.json`** is what the Predict step loads. It is one JSON file with
 `format: "fasttree-model"`, the engine name and version, the task, the target name, class labels,
 the feature columns in order with their types, the category-to-code mappings, the chosen settings,
-the validation scores, and the library's own model as a string.
+the scores, and the library's own model as a string. Where they apply it also holds the correction
+of chances, the cut-off, the rules, how each column was spread in training (for the moved-data
+check), the second model of a mix with its share, and for a forecast one model per look-ahead.
+Files saved by earlier versions still load.
 
 **Raw model for Python** is the library's native model on its own: `<target>.xgboost.json` (XGBoost
 JSON) or `<target>.lightgbm.txt` (LightGBM text). The note "What Python needs to know" beside the

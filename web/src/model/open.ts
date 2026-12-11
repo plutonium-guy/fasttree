@@ -1,33 +1,44 @@
 // Opens a model file's trained model for use. A several-labels model is one library model per
-// label; here it looks like a single model with one output per label.
+// label; here it looks like a single model with one output per label. A blend is two such
+// models whose answers are mixed.
 import { DataError } from '../data/encode';
-import type { Booster, Dataset, Engine } from '../engine/types';
+import type { Booster, Engine } from '../engine/types';
+import type { EngineName, Task } from '../types';
 import type { ModelFile } from './modelFile';
+
+/** Rows to ask a model about: the encoded feature matrix. */
+export interface Rows { x: Float32Array; rows: number; cols: number; catIdx: number[] }
 
 export interface OpenModel {
   /** Values per row: 1, or the number of classes or labels. */
   outputs: number;
-  /** rows * outputs values, row by row. */
-  predict(data: Dataset): Float64Array;
-  /** rows * outputs * (cols + 1) values, as `Booster.contrib`. */
-  contrib(data: Dataset): Float64Array;
+  /**
+   * `raw`: rows * outputs values, row by row: the model's own answers, before any correction
+   * kept in the schema. `contrib`, when asked for: rows * outputs * (cols + 1) values, as `Booster.contrib`.
+   */
+  ask(rows: Rows, wantContrib?: boolean): { raw: Float64Array; contrib: Float64Array | null };
   free(): void;
 }
 
 const MISMATCH = 'This model file does not match its own description of the data, so it cannot be used. Save the model again from fasttree and retry.';
 
-/** The library models a several-labels file holds, one text per label. */
-export function labelModels(m: ModelFile): string[] {
+/** The library models held as a JSON list of texts: one per label, or one per look-ahead of a forecast. */
+export function modelList(text: string, expected: number | null): string[] {
   let texts: unknown;
   try {
-    texts = JSON.parse(m.nativeModel);
+    texts = JSON.parse(text);
   } catch {
     throw new DataError(MISMATCH);
   }
-  if (!Array.isArray(texts) || texts.length !== m.schema.classLabels.length || !texts.every((t) => typeof t === 'string' && t !== '')) {
+  if (!Array.isArray(texts) || texts.length === 0 || (expected !== null && texts.length !== expected) || !texts.every((t) => typeof t === 'string' && t !== '')) {
     throw new DataError(MISMATCH);
   }
   return texts as string[];
+}
+
+/** The library models a several-labels file holds, one text per label. */
+export function labelModels(m: ModelFile): string[] {
+  return modelList(m.nativeModel, m.schema.classLabels.length);
 }
 
 /** Puts per-model values side by side: for each row, each model's `width` values in turn. */
@@ -40,25 +51,70 @@ function sideBySide(parts: Float64Array[], rows: number, width: number): Float64
   return out;
 }
 
-export function openModel(engine: Engine, m: ModelFile): OpenModel {
-  const several = m.schema.task === 'multilabel';
+/** One library's model as text. `classes` is the number of classes or labels (1 for a number or two answers). */
+export function openText(engine: Engine, name: EngineName, text: string, task: Task, classes: number): OpenModel {
+  const several = task === 'multilabel';
   const boosters: Booster[] = [];
   const free = () => {
     while (boosters.length) boosters.pop()!.free();
   };
   try {
-    for (const text of several ? labelModels(m) : [m.nativeModel]) boosters.push(engine.loadBooster(m.engine, text));
+    for (const t of several ? modelList(text, classes) : [text]) boosters.push(engine.loadBooster(name, t));
     const outputs = several ? boosters.length : boosters[0]!.numOutputs();
-    const expected = m.schema.task === 'multiclass' ? m.schema.classLabels.length : several ? m.schema.classLabels.length : 1;
+    const expected = task === 'multiclass' || several ? classes : 1;
     if (outputs !== expected || (several && boosters.some((b) => b.numOutputs() !== 1))) throw new DataError(MISMATCH);
     return {
       outputs,
-      predict: (data) => (several ? sideBySide(boosters.map((b) => b.predict(data)), data.rows, 1) : boosters[0]!.predict(data)),
-      contrib: (data) => (several ? sideBySide(boosters.map((b) => b.contrib(data)), data.rows, data.cols + 1) : boosters[0]!.contrib(data)),
+      // A dataset belongs to one library, so each model is given its own.
+      ask: (rows, wantContrib = false) => {
+        const data = engine.createDataset(name, rows.x, rows.rows, rows.cols, null, rows.catIdx);
+        try {
+          const raw = several ? sideBySide(boosters.map((b) => b.predict(data)), data.rows, 1) : boosters[0]!.predict(data);
+          const contrib = !wantContrib ? null : several ? sideBySide(boosters.map((b) => b.contrib(data)), data.rows, data.cols + 1) : boosters[0]!.contrib(data);
+          return { raw, contrib };
+        } finally {
+          data.free();
+        }
+      },
       free,
     };
   } catch (e) {
     free();
     throw e;
   }
+}
+
+/** `share` of `a` and the rest of `b`, value by value. */
+export function mix(a: Float64Array, b: Float64Array, share: number): Float64Array {
+  if (a.length !== b.length) throw new DataError(MISMATCH);
+  const out = new Float64Array(a.length);
+  for (let i = 0; i < a.length; i++) out[i] = share * a[i]! + (1 - share) * b[i]!;
+  return out;
+}
+
+export function openModel(engine: Engine, m: ModelFile): OpenModel {
+  const classes = m.schema.classLabels.length;
+  const main = openText(engine, m.engine, m.nativeModel, m.schema.task, classes);
+  const b = m.blend;
+  if (!b) return main;
+  let other: OpenModel;
+  try {
+    other = openText(engine, b.engine, b.nativeModel, m.schema.task, classes);
+  } catch (e) {
+    main.free();
+    throw e;
+  }
+  return {
+    outputs: main.outputs,
+    ask: (rows, wantContrib = false) => {
+      const x = main.ask(rows, wantContrib);
+      const y = other.ask(rows, wantContrib);
+      // Reasons are in the models' own scores; for classes the mix of chances is not exactly this, but the direction and the order are.
+      return { raw: mix(x.raw, y.raw, b.weight), contrib: x.contrib && y.contrib ? mix(x.contrib, y.contrib, b.weight) : null };
+    },
+    free: () => {
+      main.free();
+      other.free();
+    },
+  };
 }

@@ -4,7 +4,9 @@ import type { ColumnSummary } from '../data/describe';
 import type { ColumnInfo, TaskDetection } from '../data/detect';
 import type { Schema } from '../data/encode';
 import type { ForecastChoice } from '../data/forecast';
+import type { GroupSummary } from '../data/groups';
 import type { Reading } from '../data/reading';
+import type { CheckedOn } from '../tuner/finish';
 import type { DataWarning } from '../data/warnings';
 import type { ModelFile } from '../model/modelFile';
 import type { OneAnswer, PredictionResult } from '../model/predict';
@@ -27,7 +29,9 @@ export type Request =
    */
   | { type: 'train'; target: string; task: Task; features: FeatureChoice[]; effort: Effort; balance?: boolean; labelColumns?: string[];
       /** A number over time: learn from the history and forecast ahead. */
-      forecast?: ForecastChoice }
+      forecast?: ForecastChoice;
+      /** Number columns the model must follow in one direction (a number or two answers only): 1 never lowers, -1 never raises. */
+      monotone?: Record<string, 1 | -1> }
   /** `phase` is the training phase the page showed when Stop was pressed. */
   | { type: 'cancel'; phase: 'tuning' | 'finishing' }
   | { type: 'loadModel'; text: string }
@@ -37,6 +41,8 @@ export type Request =
   | { type: 'forecast'; modelIndex: number | 'loaded'; file?: File }
   /** One row typed in by hand: a cell of text per feature name. `id` comes back with the answer. */
   | { type: 'predictOne'; modelIndex: number | 'loaded'; values: Record<string, string>; id: number }
+  /** The trained model's answers for the rows set aside, compared between the groups `column` makes of them. `id` comes back with the answer. */
+  | { type: 'compare'; column: string; modelIndex: number; id: number }
   /** Puts back models trained earlier (kept by the page across a reload). No response. */
   | { type: 'restoreModels'; models: ModelFile[] };
 
@@ -51,6 +57,10 @@ export interface TrainedResult {
   rounds: number;
   /** Its answers next to the true ones on rows it did not train on. Absent in results kept from an older version. */
   check?: HoldoutCheck;
+  /** Which rows the scores and the check come from. Absent in results kept from an older version. */
+  checkedOn?: CheckedOn;
+  /** A mix: this share (`weight`) of `engine`'s answers, the rest from the library named here. */
+  blend?: { engine: EngineName; version: string; weight: number };
 }
 
 export type Response =
@@ -68,5 +78,6 @@ export type Response =
   | { type: 'modelLoaded'; engine: EngineName; version: string; target: string; features: string[]; schema: Schema }
   | { type: 'predicted'; result: PredictionResult }
   | { type: 'predictedOne'; id: number; answer: OneAnswer }
+  | { type: 'compared'; id: number; summary: GroupSummary }
   /** `aside`: the failed request was a side question; nothing else the page waits for is affected. */
   | { type: 'error'; message: string; fatal: boolean; aside?: boolean };

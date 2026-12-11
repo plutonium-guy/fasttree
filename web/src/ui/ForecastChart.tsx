@@ -40,7 +40,7 @@ function Lines({ lines, n, labels, band, label, testid }: {
         {area && (
           <li>
             <span class="legend-mark is-band" aria-hidden="true" />
-            how far off it was on the held-back history (middle 8 of 10 misses)
+            how far off it was on the held-back history at that distance (middle 8 of 10 misses)
           </li>
         )}
       </ul>
@@ -102,8 +102,10 @@ export function BacktestChart({ check, target }: { check: Extract<HoldoutCheck, 
         {better > 0.02
           ? `the model’s misses are ${Math.round(better * 100)}% smaller.`
           : 'the model does no better than that, so its forecasts add little here.'}{' '}
-        The settings were chosen on this same part{check.rows !== undefined ? ` (${check.rows.toLocaleString('en-US')} rows)` : ''}, so on truly new dates expect
-        somewhat larger misses.
+{check.periods !== undefined
+          ? ` These ${(check.rows ?? 0).toLocaleString('en-US')} rows played no part in choosing the settings.`
+          : ` The settings were chosen on this same part${check.rows !== undefined ? ` (${check.rows.toLocaleString('en-US')} rows)` : ''}, so on truly new dates expect somewhat larger misses.`}
+        {(check.filled ?? 0) > 0 && ` ${check.filled!.toLocaleString('en-US')} missing ${check.filled === 1 ? 'date was' : 'dates were'} filled with the value before ${check.filled === 1 ? 'it' : 'them'}.`}
         {(check.gaps ?? 0) > 0 && (
           <>
             {' '}
@@ -112,6 +114,63 @@ export function BacktestChart({ check, target }: { check: Extract<HoldoutCheck, 
           </>
         )}
       </p>
+      {check.periods && check.periods.length > 1 && (
+        <>
+          <h4>Period by period</h4>
+          <table class="check-table" data-testid="backtest-periods">
+            <thead>
+              <tr>
+                <th scope="col">Dates</th>
+                <th scope="col">Rows</th>
+                <th scope="col">Off by, on average</th>
+                <th scope="col">Repeating the earlier value</th>
+              </tr>
+            </thead>
+            <tbody>
+              {check.periods.map((p) => (
+                <tr key={p.from}>
+                  <th scope="row">{p.from} to {p.to}</th>
+                  <td>{p.rows.toLocaleString('en-US')}</td>
+                  <td>{plainNumber(p.mae)}</td>
+                  <td>{plainNumber(p.naiveMae)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p class="hint">
+            The held-back part was walked through in order: for each period the model learned only from the dates
+            before it, as it would have at the time. Misses of about the same size in every period mean the forecast
+            is steady; one period much worse than the others means it depends on what kind of time it is.
+          </p>
+        </>
+      )}
+      {check.steps && check.steps.length > 1 && (
+        <>
+          <h4>Nearer steps are easier</h4>
+          <table class="check-table" data-testid="backtest-steps">
+            <thead>
+              <tr>
+                <th scope="col">Steps ahead</th>
+                <th scope="col">Off by, on average</th>
+                <th scope="col">Repeating the earlier value</th>
+              </tr>
+            </thead>
+            <tbody>
+              {check.steps.map((p) => (
+                <tr key={p.ahead}>
+                  <th scope="row">{p.ahead}</th>
+                  <td>{plainNumber(p.mae)}</td>
+                  <td>{plainNumber(p.naiveMae)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p class="hint">
+            Each of these look-aheads has a model of its own, so a near step is forecast from the newest values. A step
+            in between uses the next one up.
+          </p>
+        </>
+      )}
     </div>
   );
 }

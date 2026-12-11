@@ -55,7 +55,7 @@ export async function refitModel(
     // Several labels: one model per label, each with the same settings and rounds.
     for (const t of targets) {
       data = engine.createDataset(name, e.x, e.rows, e.cols, t.y, e.catIdx, undefined, t.weights);
-      booster = engine.createBooster(name, data, engineParams(name, task, numClass, params, seed));
+      booster = engine.createBooster(name, data, engineParams(name, task, numClass, params, seed, e.monotone));
       for (let r = 0; r < rounds; r++) {
         if (ctl.stopped()) throw new Error('cancelled');
         booster.update();

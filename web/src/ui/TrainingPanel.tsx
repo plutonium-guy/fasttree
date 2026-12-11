@@ -13,7 +13,7 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
 
   let headline: string;
   if (t.stoppedIn !== null) headline = 'Stopping…';
-  else if (t.phase === 'finishing') headline = 'Building the final model…';
+  else if (t.phase === 'finishing') headline = t.note ? `${t.note}…` : 'Building the final model…';
   else if (t.phase === 'starting') headline = 'Getting ready…';
   else headline = `Trying different settings, ${timeLeft(t.msLeft)}`;
 
@@ -51,7 +51,9 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
         <summary>What is happening?</summary>
         <p>
           The page trains many models with the XGBoost and LightGBM libraries, each with different settings, and tests
-          every one on rows it held back. When the time is up it keeps the best and builds the final model from it.
+          every one on rows it held back. Before it starts, a fifth of the rows is set aside and not looked at; when
+          the time is up, the best model of each library is scored once on those rows, a mix of the two is tried, and
+          the models that are kept learn from every row.
           You can keep using this tab; nothing is sent anywhere.
         </p>
       </details>

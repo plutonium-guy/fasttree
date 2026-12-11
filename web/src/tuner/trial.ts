@@ -13,7 +13,12 @@ const DEFAULT_SEED = 42;
 /** Training time between yields to the event loop, so a stop message is seen promptly. */
 export const YIELD_INTERVAL_MS = 50;
 
-export interface TrialOutcome { params: Params; value: number; bestRound: number; curve: number[]; scores: Scores; check: HoldoutCheck; state: 'done' | 'pruned' | 'cut'; }
+export interface TrialOutcome { params: Params; value: number; bestRound: number; curve: number[]; scores: Scores; check: HoldoutCheck; state: 'done' | 'pruned' | 'cut';
+  /**
+   * What the trial gave for its validation rows, one array per entry of `PreparedData.folds`.
+   * Only on a trial that beats every earlier one it was told about: the best trial's are kept.
+   */
+  oof?: Float64Array[]; }
 export interface TrialControl {
   deadline: number;
   now(): number;
@@ -29,6 +34,7 @@ export interface PreparedData {
   numClass: number;
   cols: number;
   catIdx: number[];
+  monotone?: number[];
   /** One entry per fold; for several labels, one per fold and label (`label` says which). */
   folds: { train: Dataset; valid: Dataset; yValid: Float32Array; label: number }[];
   free(): void;
@@ -56,7 +62,7 @@ export function prepareData(engine: Engine, name: EngineName, e: Encoded, folds:
         return { train, valid, yValid, label };
       });
     });
-    return { task, numClass, cols: e.cols, catIdx: e.catIdx, folds: out, free };
+    return { task, numClass, cols: e.cols, catIdx: e.catIdx, ...(e.monotone ? { monotone: e.monotone } : {}), folds: out, free };
   } catch (err) {
     free();
     throw err;
@@ -72,7 +78,7 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
                                history: FinishedTrial[], ctl: TrialControl): Promise<TrialOutcome> {
   const boosters: Booster[] = [];
   try {
-    const p = engineParams(name, data.task, data.numClass, params, ctl.seed ?? DEFAULT_SEED);
+    const p = engineParams(name, data.task, data.numClass, params, ctl.seed ?? DEFAULT_SEED, data.monotone);
     for (const f of data.folds) {
       const b = engine.createBooster(name, f.train, p);
       boosters.push(b);
@@ -111,13 +117,15 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
         break;
       }
     }
-    return { params, value, bestRound, curve, ...averageScores(data, boosters, bestRound, value), state };
+    const { oof, ...rest } = averageScores(data, boosters, bestRound, value);
+    const leads = history.every((h) => value < h.value);
+    return { params, value, bestRound, curve, ...rest, state, ...(leads ? { oof } : {}) };
   } finally {
     for (const b of boosters) b.free();
   }
 }
 
-function averageScores(data: PreparedData, boosters: Booster[], bestRound: number, tuning: number): { scores: Scores; check: HoldoutCheck } {
+function averageScores(data: PreparedData, boosters: Booster[], bestRound: number, tuning: number): { scores: Scores; check: HoldoutCheck; oof: Float64Array[] } {
   const sums: Record<string, number> = {};
   const counts: Record<string, number> = {};
   const sets: CheckSet[] = [];
@@ -136,5 +144,11 @@ function averageScores(data: PreparedData, boosters: Booster[], bestRound: numbe
   });
   const out: Scores = { tuning };
   for (const k of Object.keys(sums) as (keyof Omit<Scores, 'tuning'>)[]) out[k] = sums[k]! / counts[k]!;
-  return { scores: out, check: holdoutCheck(data.task, sets, data.task === 'multilabel' ? data.numClass : numOutputs) };
+  return { scores: out, check: holdoutCheck(data.task, sets, data.task === 'multilabel' ? data.numClass : numOutputs), oof: sets.map((s) => s.pred) };
+}
+
+/** The true answers (and weights) of each entry of `PreparedData.folds`, in the same order. */
+export function validTargets(e: Encoded, folds: Fold[]): { y: Float32Array; weights?: Float32Array; label: number }[] {
+  const targets = targetsOf(e);
+  return folds.flatMap((f) => targets.map((t, label) => ({ y: pick(t.y, f.valid), ...(t.weights ? { weights: pick(t.weights, f.valid) } : {}), label })));
 }

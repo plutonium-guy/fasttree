@@ -887,7 +887,7 @@ describe('forecasting', () => {
     expect(trainRequest(on).forecast).toEqual({ date: 'day', series: null, horizon: 7 });
     const more = run(on, { type: 'forecastChanged', change: { series: 'shop', horizon: 3 } });
     expect(trainRequest(more).forecast).toEqual({ date: 'day', series: 'shop', horizon: 3 });
-    expect(sessionToSave(more)?.forecast).toEqual({ on: true, date: null, series: 'shop', horizon: 3 });
+    expect(sessionToSave(more)?.forecast).toEqual({ on: true, date: null, series: 'shop', horizon: 3, known: [] });
   });
 
   it('needs a date column and a whole number of steps', () => {

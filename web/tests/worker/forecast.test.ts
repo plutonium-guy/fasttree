@@ -1,5 +1,6 @@
 // Forecasting through the worker's handlers with the real engine.
 import Papa from 'papaparse';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { addSteps, isoDate, stepOf, stepWords } from '../../src/data/forecast';
 import { loadEngine } from '../../src/engine/engine';
@@ -62,6 +63,7 @@ describe('forecasting one series', () => {
     if (check?.kind !== 'backtest') throw new Error('kind');
     // Held back: the last fifth of the 393 moments that can look 7 days back.
     expect(check.when.length).toBeGreaterThan(70);
+    expect(check.rows).toBe(check.when.length);
     expect(check.when[check.when.length - 1]).toBe(isoDate(DAY0 + 399));
     expect(check.ahead).toBe('1 week');
     // The climb and the weekly rhythm are both followed: far better than repeating last week's value.
@@ -74,11 +76,28 @@ describe('forecasting one series', () => {
 
     const model = trained.models[0]!;
     expect(model.schema.forecast).toMatchObject({ date: 'day', series: null, horizon: 7, order: 'ymd', step: { unit: 'day', n: 1 }, carried: ['promo'], calendar: ['day (weekday)', 'day (month)'] });
-    expect(model.schema.forecast!.band![0]).toBeLessThan(0);
-    expect(model.schema.forecast!.band![1]).toBeGreaterThan(0);
-    expect(model.schema.features.map((f) => f.name)).toContain('sales, 7 back');
+    // A model per look-ahead of 1 to 7 days, each with the range of its own misses.
+    const steps = model.schema.forecast!.steps!;
+    expect(steps.map((x) => x.horizon)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    for (const x of steps) {
+      expect(x.band![0]).toBeLessThan(0);
+      expect(x.band![1]).toBeGreaterThan(0);
+    }
+    expect(model.schema.forecast!.grid).toBe(true);
+    // The held-back end was walked through in three periods, and nearer steps were no harder than far ones.
+    expect(check.periods).toHaveLength(3);
+    expect(check.periods!.reduce((n, p) => n + p.rows, 0)).toBe(check.rows);
+    expect(check.steps!.map((x) => x.ahead)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    for (const x of check.steps!) expect(x.mae).toBeLessThan(3);
+    expect(best.checkedOn).toEqual({ kind: 'test', rows: check.rows });
+    // Earlier values are measured against the one 7 days back, which is therefore not a column itself.
+    expect(model.schema.forecast!.relative).toBe(true);
+    expect(model.schema.features.map((f) => f.name)).toContain('sales, 8 back');
+    expect(model.schema.features.map((f) => f.name)).not.toContain('sales, 7 back');
+    expect(rawModelDownload(model).note).toMatch(/"sales, N back": the value N steps before, MINUS the value 7 steps before/);
     expect(parseModelFile(JSON.stringify(model)).schema.forecast).toEqual(model.schema.forecast);
     expect(rawModelDownload(model).note).toMatch(/outputs the CHANGE of "sales"/);
+    expect(rawModelDownload(model).note).toMatch(/one per look-ahead, in this order: 1, 2, 3, 4, 5, 6, 7 steps/);
 
     const { result } = await send(h, { type: 'forecast', modelIndex: 0 }, 'predicted');
     const rows = rowsOf(result.csv);
@@ -140,14 +159,14 @@ describe('steps in time', () => {
   it('recognises months and keeps the day of the month', () => {
     const days = (list: string[]) => list.map((d) => Date.parse(`${d}T00:00:00Z`) / 86_400_000);
     const monthly = days(['2024-01-31', '2024-02-29', '2024-03-31', '2024-04-30']);
-    const step = stepOf([{ key: '', rows: [], days: monthly, y: [] }]);
-    expect(step).toEqual({ unit: 'month', n: 1 });
+    const step = stepOf([{ days: monthly }]);
+    expect(step).toEqual({ unit: 'month', n: 1, dom: 31 });
     expect(isoDate(addSteps(days(['2024-01-31'])[0]!, 1, step))).toBe('2024-02-29');
-    expect(isoDate(addSteps(days(['2024-11-15'])[0]!, 3, step))).toBe('2025-02-15');
+    expect(isoDate(addSteps(days(['2024-11-15'])[0]!, 3, { unit: 'month', n: 1, dom: 15 }))).toBe('2025-02-15');
     expect(stepWords(step, 12)).toBe('1 year');
     expect(stepWords({ unit: 'day', n: 7 }, 4)).toBe('4 weeks');
     expect(stepWords({ unit: 'day', n: 1 }, 5)).toBe('5 days');
-    expect(stepOf([{ key: '', rows: [], days: days(['2024-01-01', '2024-01-08', '2024-01-15']), y: [] }])).toEqual({ unit: 'day', n: 7 });
+    expect(stepOf([{ days: days(['2024-01-01', '2024-01-08', '2024-01-15']) }])).toEqual({ unit: 'day', n: 7 });
   });
 });
 
@@ -190,7 +209,9 @@ describe('histories that are not one row per calendar day', () => {
     await send(fresh, { type: 'loadModel', text: JSON.stringify(model) }, 'modelLoaded');
     const holes = daily(120, 6).split('\n').filter((_, i) => i !== 50 && i !== 80).join('\n');
     const gappy = await send(fresh, { type: 'forecast', modelIndex: 'loaded', file: file(`${holes}\nnot a date,no,5\n`) }, 'predicted');
-    expect(gappy.result.forecast).toMatchObject({ gaps: 2, dropped: 1, short: 0 });
+    // Missing dates are steps of their own, holding the value before them.
+    expect(gappy.result.forecast).toMatchObject({ gaps: 0, filled: 2, dropped: 1, short: 0 });
+    expect(rowsOf(gappy.result.csv)[0]!.day).toBe(isoDate(DAY0 + 120));
     const brief = await send(fresh, { type: 'forecast', modelIndex: 'loaded', file: file(daily(10, 6)) }, 'predicted');
     expect(brief.result.forecast).toMatchObject({ short: 1 });
     expect((await send(fresh, { type: 'forecast', modelIndex: 'loaded', file: file('day,promo,sales\n2024-01-01 09:00,no,1\n2024-01-01 10:00,no,2\n') }, 'error')).message).toMatch(/times of day/);
@@ -200,7 +221,28 @@ describe('histories that are not one row per calendar day', () => {
     const day = (d: string) => Date.parse(`${d}T00:00:00Z`) / 86_400_000;
     expect(isoDate(addSteps(day('2024-02-29'), 1, { unit: 'month', n: 1 }))).toBe('2024-03-31');
     expect(isoDate(addSteps(day('2024-02-28'), 1, { unit: 'month', n: 1 }))).toBe('2024-03-28');
-    expect(stepOf([{ key: '', rows: [], days: [0, 28, 56, 84].map((x) => day('2024-01-01') + x), y: [] }])).toEqual({ unit: 'day', n: 28 });
+    expect(stepOf([{ days: [0, 28, 56, 84].map((x) => day('2024-01-01') + x) }])).toEqual({ unit: 'day', n: 28 });
     expect(isoDate(addSteps(day('2024-10-04'), 1, { unit: 'weekday', n: 1 }))).toBe('2024-10-07');
   });
+});
+
+describe('a forecasting model saved by the first version', () => {
+  // One model for the whole look-ahead, earlier values as they are, steps counted in rows.
+  const saved = JSON.parse(readFileSync(new URL('../fixtures/forecast-v1.json', import.meta.url), 'utf8')) as { model: unknown; csv: string };
+
+  it('still opens and forecasts what it forecast then', async () => {
+    const model = parseModelFile(JSON.stringify(saved.model));
+    expect(model.schema.forecast).toMatchObject({ horizon: 3, offsets: expect.arrayContaining([0]), band: expect.any(Array) });
+    expect(model.schema.forecast!.relative).toBeUndefined();
+    expect(model.schema.forecast!.steps).toBeUndefined();
+    const h = make();
+    await send(h, { type: 'loadModel', text: JSON.stringify(saved.model) }, 'modelLoaded');
+    const { result } = await send(h, { type: 'forecast', modelIndex: 'loaded', file: file(daily(160, 1)) }, 'predicted');
+    const now = rowsOf(result.csv);
+    const then = rowsOf(saved.csv);
+    expect(now.map((r) => r.day)).toEqual(then.map((r) => r.day));
+    for (const [i, r] of now.entries()) {
+      for (const col of ['sales', 'sales (low)', 'sales (high)']) expect(Number(r[col])).toBeCloseTo(Number(then[i]![col]), 4);
+    }
+  }, 60_000);
 });

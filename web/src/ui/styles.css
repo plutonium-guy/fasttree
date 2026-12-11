@@ -1199,3 +1199,12 @@ progress {
 .legend-mark.is-forecast { border-top-color: var(--action); }
 .legend-mark.is-band { height: 0.8rem; border-top: none; background: color-mix(in srgb, var(--action) 16%, transparent); }
 .forecasts h4 { margin: 1rem 0 0.2rem; }
+
+/* ---------- Finance views, groups, rules ---------- */
+.fold .field-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; margin: 0.4rem 0; }
+.fold .field-row label { min-width: 12rem; }
+.fold .field-row input[type='number'] { width: 9rem; }
+fieldset.known { border: 0; padding: 0; margin: 0.6rem 0 0; }
+fieldset.known legend { font-weight: 600; padding: 0; }
+.check-table th[scope='row'] { font-weight: 500; }
+.check h4 { margin: 1.2rem 0 0.2rem; }

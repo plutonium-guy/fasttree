@@ -95,3 +95,32 @@ export function describeSplitError(e: DataError, classLabels: string[]): string 
   if (label === undefined) return e.message;
   return classError(`The class "${label}"`, e.classIndex, e.rowCount, e.minRows).message;
 }
+
+/** Share of the rows set aside before the search and used only once, to score the finished model. */
+export const TEST_SHARE = 0.2;
+/** Below this many rows nothing is set aside: every row is needed to learn from. */
+export const TEST_MIN_ROWS = 200;
+
+/**
+ * Rows to set aside for the final check, and the rest. Each answer keeps its share in both parts;
+ * a rare answer keeps at least FOLDS rows in the rest, so the search can still validate on it.
+ * Null when there are too few rows.
+ */
+export function testSplit(y: Float32Array, task: Task, rng: Rng): { dev: Int32Array; test: Int32Array } | null {
+  const n = y.length;
+  if (n < TEST_MIN_ROWS) return null;
+  const isTest = new Uint8Array(n);
+  let count = 0;
+  for (const rows of groups(y, task)) {
+    const order = shuffled(rows, rng);
+    const k = Math.max(0, Math.min(Math.round(TEST_SHARE * rows.length), rows.length - FOLDS));
+    for (let i = 0; i < k; i++) isTest[order[i]!] = 1;
+    count += k;
+  }
+  if (count < TEST_MIN_ROWS * TEST_SHARE * 0.5) return null;
+  const dev = new Int32Array(n - count);
+  const test = new Int32Array(count);
+  let d = 0, t = 0;
+  for (let i = 0; i < n; i++) if (isTest[i]) test[t++] = i; else dev[d++] = i;
+  return { dev, test };
+}

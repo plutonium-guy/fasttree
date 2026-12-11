@@ -4,6 +4,7 @@ import type { ColumnSummary } from '../data/describe';
 import type { ColumnInfo, TaskDetection } from '../data/detect';
 import type { Schema } from '../data/encode';
 import { MAX_HORIZON, type ForecastChoice } from '../data/forecast';
+import type { GroupSummary } from '../data/groups';
 import type { Reading } from '../data/reading';
 import type { DataWarning } from '../data/warnings';
 import type { Condition, Joiner } from '../filter/conditions';
@@ -37,6 +38,10 @@ export type UiEvent =
   | { type: 'alsoToggled'; name: string; checked: boolean }
   /** Two answers: give the second answer from this chance (0..1) on. */
   | { type: 'cutoffChosen'; value: number }
+  /** A number column the model must follow in one direction: 1 never lowers, -1 never raises, 0 free. */
+  | { type: 'ruleChosen'; name: string; rule: 0 | 1 | -1 }
+  /** Compare the model's answers between the groups this column makes of the rows set aside. */
+  | { type: 'groupsAsked'; column: string }
   /** Forecasting: switch it on or off, or change one of its choices. */
   | { type: 'forecastChanged'; change: Partial<ForecastSetup> }
   /** Forecast what follows the data on screen. */
@@ -59,7 +64,9 @@ export type UiEvent =
 export type FeatureKind = FeatureChoice['kind'];
 
 /** The forecasting choices as the person left them; `date` null means the first date column. */
-export interface ForecastSetup { on: boolean; date: string | null; series: string | null; horizon: number }
+export interface ForecastSetup { on: boolean; date: string | null; series: string | null; horizon: number;
+  /** Columns whose future values will be known when forecasting. Absent in sessions kept by an older version. */
+  known?: string[] }
 
 /** The row filter in use, kept so the filter box reopens as the person left it. */
 export interface AppliedFilter {
@@ -105,6 +112,7 @@ export interface SavedSession {
   balance?: boolean;
   also?: string[];
   forecast?: ForecastSetup;
+  rules?: Record<string, 1 | -1>;
   results: TrainedResult[];
   models: ModelFile[];
   resultTask: Task | null;
@@ -125,6 +133,8 @@ export interface Training {
   msLeft: number;
   /** Workers training at once. */
   workers: number;
+  /** Finishing: what is being done. */
+  note: string | null;
   /** The phase in which Stop was last pressed, or null. */
   stoppedIn: 'tuning' | 'finishing' | null;
 }
@@ -161,6 +171,10 @@ export interface AppState {
   /** Other yes/no columns predicted together with the target; any makes it a several-labels task. */
   also: string[];
   forecast: ForecastSetup;
+  /** Directions number columns must keep to in the next training. */
+  rules: Record<string, 1 | -1>;
+  /** The comparison of groups of the rows set aside; `ready` while the worker still holds those rows' answers. */
+  groups: { ready: boolean; column: string | null; asked: number; waiting: boolean; summary: GroupSummary | null };
   training: Training | null;
   results: TrainedResult[];
   models: ModelFile[];
@@ -204,7 +218,9 @@ export const initialState: AppState = {
   effort: 'balanced',
   balance: false,
   also: [],
-  forecast: { on: false, date: null, series: null, horizon: 7 },
+  forecast: { on: false, date: null, series: null, horizon: 7, known: [] },
+  rules: {},
+  groups: { ready: false, column: null, asked: 0, waiting: false, summary: null },
   training: null,
   results: [],
   models: [],
@@ -225,6 +241,13 @@ export const initialState: AppState = {
 };
 
 const ENGINE_NAMES: Record<EngineName, string> = { xgboost: 'XGBoost', lightgbm: 'LightGBM' };
+
+/** What made a result: a library, or a mix of the two with each one's share. */
+export function resultLabel(r: TrainedResult): string {
+  if (!r.blend) return engineLabel(r.engine, r.version);
+  const share = Math.round(r.blend.weight * 100);
+  return `a mix of ${engineLabel(r.engine, r.version)} (${share}%) and ${engineLabel(r.blend.engine, r.blend.version)} (${100 - share}%)`;
+}
 
 /** The engine's name with its version once one is known in this session. */
 export function knownEngineLabel(s: AppState, engine: EngineName): string {
@@ -284,7 +307,32 @@ export function forecastChoice(s: AppState): ForecastChoice | null {
   const dates = dateColumns(s);
   const date = s.forecast.date !== null && dates.includes(s.forecast.date) ? s.forecast.date : dates[0]!;
   const series = s.forecast.series !== null && seriesOptions(s).includes(s.forecast.series) ? s.forecast.series : null;
-  return { date, series, horizon: s.forecast.horizon };
+  const known = knownOptions(s, date, series).filter((name) => (s.forecast.known ?? []).includes(name));
+  return { date, series, horizon: s.forecast.horizon, ...(known.length > 0 ? { known } : {}) };
+}
+
+/** Ticked columns that could be known in advance: not the date, its parts, or the series. */
+export function knownOptions(s: AppState, date: string, series: string | null): string[] {
+  if (!s.csv) return [];
+  return s.csv.columns
+    .filter((c) => c.name !== s.target && c.name !== date && c.name !== series && c.derivedFrom !== date && s.checked[c.name] === true)
+    .map((c) => c.name);
+}
+
+/** Directions can be asked for: a number or two answers, not a forecast (its columns are made from the history). */
+export function canRule(s: AppState): boolean {
+  return (s.task === 'regression' || s.task === 'binary') && trainingTask(s) === s.task && forecastChoice(s) === null;
+}
+
+/** The directions that will be sent with the training: only ticked number columns. */
+export function rulesChosen(s: AppState): Record<string, 1 | -1> {
+  if (!canRule(s)) return {};
+  const out: Record<string, 1 | -1> = {};
+  for (const f of featureChoices(s)) {
+    const r = s.rules[f.name];
+    if (f.kind === 'numeric' && r !== undefined) out[f.name] = r;
+  }
+  return out;
 }
 
 const horizonOk = (h: number): boolean => Number.isInteger(h) && h >= 1 && h <= MAX_HORIZON;
@@ -403,7 +451,7 @@ export function leaderboard(s: AppState): LeaderboardRow[] {
   const task = s.resultTask ?? 'regression';
   return s.results.map((r, index) => ({
     index,
-    engine: engineLabel(r.engine, r.version),
+    engine: r.blend ? `Mix: ${Math.round(r.blend.weight * 100)}% ${ENGINE_NAMES[r.engine]}, ${100 - Math.round(r.blend.weight * 100)}% ${ENGINE_NAMES[r.blend.engine]}` : engineLabel(r.engine, r.version),
     best: index === 0,
     metric: metricName(task),
     value: formatNumber(r.scores.tuning),
@@ -432,7 +480,7 @@ function onResponse(s: AppState, r: Response): AppState {
       const csv = { headers: r.headers, rows: r.rows, columns: r.columns, warning: r.warning, preview: r.preview, reading: r.reading };
       const base = { ...s, busy: null, csv, target: null, detecting: 0, detection: null, warnings: [], task: null, wantTask: null, pending: null };
       const p = s.pending;
-      if (!p) return { ...base, checked, kinds: {}, also: [], forecast: initialState.forecast };
+      if (!p) return { ...base, checked, kinds: {}, also: [], forecast: initialState.forecast, rules: {}, groups: initialState.groups };
       // A filtered version of the same file: put the person's choices back where they still fit.
       const kinds: Record<string, FeatureKind> = {};
       for (const c of r.columns) {
@@ -445,6 +493,8 @@ function onResponse(s: AppState, r: Response): AppState {
       return {
         ...base,
         filter: p.filter,
+        // The worker read the rows afresh and no longer holds the answers for the rows set aside.
+        groups: initialState.groups,
         checked,
         kinds,
         also: target === null ? [] : p.restore.also.filter((name) => r.headers.includes(name)),
@@ -475,6 +525,7 @@ function onResponse(s: AppState, r: Response): AppState {
           engine: p.engine,
           msLeft: p.msLeft,
           workers: p.workers ?? 1,
+          note: p.note ?? null,
           best,
         },
       };
@@ -490,6 +541,7 @@ function onResponse(s: AppState, r: Response): AppState {
         droppedRows: r.droppedRows,
         trainedOn: s.csv ? { rows: s.csv.rows, filter: s.filter?.summary ?? null } : null,
         one: { ...s.one, waiting: false, answer: null },
+        groups: { ...initialState.groups, asked: s.groups.asked, ready: r.results[0]?.checkedOn?.kind === 'test' && r.results[0]?.check?.kind !== 'backtest' && r.models[0]?.schema.task !== 'multilabel' },
         versions: { ...s.versions, ...Object.fromEntries(r.results.map((x) => [x.engine, x.version])) },
         useLoaded: false,
         notice: stopped ? 'Training was stopped early. These are the best models found so far.' : null,
@@ -518,6 +570,8 @@ function onResponse(s: AppState, r: Response): AppState {
       return { ...s, busy: null, prediction: r.result };
     case 'described':
       return r.id === s.look.asked ? { ...s, look: { ...s.look, summary: r.summary } } : s;
+    case 'compared':
+      return r.id === s.groups.asked ? { ...s, groups: { ...s.groups, waiting: false, summary: r.summary } } : s;
     case 'predictedOne':
       // Only the answer to the latest question counts.
       return r.id === s.one.asked ? { ...s, one: { ...s.one, waiting: false, answer: r.answer } } : s;
@@ -527,7 +581,7 @@ function onResponse(s: AppState, r: Response): AppState {
         const error = RELOAD.test(r.message) ? r.message : `${r.message} Everything was cleared, so please load your CSV file again.`;
         return { ...initialState, effort: s.effort, versions: s.versions, error };
       }
-      if (r.aside) return { ...s, one: { ...s.one, waiting: false }, error: r.message };
+      if (r.aside) return { ...s, one: { ...s.one, waiting: false }, groups: { ...s.groups, waiting: false }, error: r.message };
       return {
         ...s,
         busy: null,
@@ -572,6 +626,8 @@ function onUi(state: AppState, e: UiEvent): AppState {
         kinds: {},
         also: [],
         forecast: initialState.forecast,
+        rules: {},
+        groups: initialState.groups,
         results: [],
         models: [],
         resultTask: null,
@@ -641,6 +697,17 @@ function onUi(state: AppState, e: UiEvent): AppState {
     case 'effortChosen':
       if (s.training !== null) return s;
       return { ...s, effort: e.effort };
+    case 'ruleChosen': {
+      if (s.training !== null) return s;
+      const { [e.name]: _was, ...rest } = s.rules;
+      return { ...s, rules: e.rule === 0 ? rest : { ...rest, [e.name]: e.rule } };
+    }
+    case 'groupsAsked': {
+      // The worker answers one job at a time and refuses during training.
+      if (s.busy !== null || s.training !== null || !s.groups.ready || !s.csv || !s.csv.headers.includes(e.column)) return s;
+      const asked = s.groups.asked + 1;
+      return { ...s, groups: { ...s.groups, column: e.column, asked, waiting: true, summary: null }, outbox: [{ type: 'compare', column: e.column, modelIndex: 0, id: asked }] };
+    }
     case 'forecastChanged':
       if (s.training !== null) return s;
       return { ...s, forecast: { ...s.forecast, ...e.change } };
@@ -667,13 +734,16 @@ function onUi(state: AppState, e: UiEvent): AppState {
       });
       // Answers made with the trained model are out of date; a loaded model file is not affected.
       const stale = s.useLoaded ? {} : { prediction: null, one: { asked: s.one.asked + 1, waiting: false, answer: null } };
-      return { ...s, models, ...stale, outbox: [{ type: 'restoreModels', models }] };
+      // Who is given which answer changes with the cut-off: the comparison of groups is out of date.
+      const groups = { ...s.groups, asked: s.groups.asked + 1, waiting: false, column: null, summary: null };
+      return { ...s, models, ...stale, groups, outbox: [{ type: 'restoreModels', models }] };
     }
     case 'trainPressed': {
       const task = trainingTask(s);
       if (!canTrain(s) || s.target === null || task === null) return s;
       const also = alsoChosen(s);
       const forecast = forecastChoice(s);
+      const rules = rulesChosen(s);
       return {
         ...s,
         training: {
@@ -685,6 +755,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
           best: null,
           msLeft: BUDGET_MS[s.effort],
           workers: 1,
+          note: null,
           stoppedIn: null,
         },
         results: [],
@@ -694,6 +765,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         previous: previousOf(s),
         trainedOn: null,
         one: { ...s.one, waiting: false, answer: null },
+        groups: { ...initialState.groups, asked: s.groups.asked },
         notice: null,
         prediction: null,
         error: null,
@@ -702,6 +774,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
           ...(s.balance && task !== 'regression' ? { balance: true } : {}),
           ...(also.length > 0 ? { labelColumns: [s.target, ...also] } : {}),
           ...(forecast ? { forecast } : {}),
+          ...(Object.keys(rules).length > 0 ? { monotone: rules } : {}),
         }],
       };
     }
@@ -755,6 +828,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         effort: v.effort,
         balance: v.balance === true,
         forecast: v.forecast ?? initialState.forecast,
+        rules: v.rules ?? {},
         results: v.results,
         models: v.models,
         resultTask: v.resultTask,
@@ -786,6 +860,7 @@ export function reduce(state: AppState, event: Response | UiEvent): AppState {
     case 'modelLoaded':
     case 'predicted':
     case 'predictedOne':
+    case 'compared':
     case 'described':
     case 'error':
       return onResponse(s, event);
@@ -863,7 +938,7 @@ export function sessionToSave(s: AppState): SavedSession | null {
   if (!s.csv || !s.source || !s.current || s.fileName === null || s.busy !== null || s.training !== null) return null;
   return {
     fileName: s.fileName, source: s.source, current: s.current, filter: s.filter, reading: s.csv.reading,
-    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort, balance: s.balance, also: s.also, forecast: s.forecast,
+    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort, balance: s.balance, also: s.also, forecast: s.forecast, rules: s.rules,
     results: s.results, models: s.models, resultTask: s.resultTask, droppedRows: s.droppedRows, trainedOn: s.trainedOn,
   };
 }
@@ -873,4 +948,33 @@ export function rowsLabel(s: AppState): string {
   if (!s.csv) return '';
   const rows = `${s.csv.rows.toLocaleString('en-US')} ${s.csv.rows === 1 ? 'row' : 'rows'}`;
   return s.filter ? `${rows} of ${s.filter.total.toLocaleString('en-US')}` : rows;
+}
+
+/** Which rows the best model's numbers come from, in a sentence. */
+export function checkedOnSentence(s: AppState): string | null {
+  const r = s.results[0];
+  const c = r?.checkedOn;
+  if (!r || !c) return null;
+  const rows = `${c.rows.toLocaleString('en-US')} ${c.rows === 1 ? 'row' : 'rows'}`;
+  if (r.check?.kind === 'backtest') return null;
+  if (c.kind === 'test') {
+    return `Measured on ${rows} that were set aside before anything was tried and used only once, for this. The model you keep has since learned from every row.`;
+  }
+  return `There were too few rows to set a part aside for a final check, so this is measured on the ${rows} the settings were chosen on (each held back in turn): expect it to be a little optimistic.`;
+}
+
+/**
+ * A result that looks too good: nearly perfect, and resting almost entirely on one column. That
+ * is usually a column filled in from the answer. Returns the column, or null.
+ */
+export function tooGood(s: AppState): string | null {
+  const r = s.results[0];
+  if (!r || r.check?.kind === 'backtest') return null;
+  const perfect = (r.scores.auc !== undefined && r.scores.auc >= 0.995) || (r.scores.r2 !== undefined && r.scores.r2 >= 0.995)
+    || (r.scores.auc === undefined && r.scores.accuracy !== undefined && r.scores.accuracy >= 0.995);
+  if (!perfect) return null;
+  let total = 0;
+  for (const f of r.importance) total += f.gain;
+  const top = [...r.importance].sort((a, b) => b.gain - a.gain)[0];
+  return top && total > 0 && top.gain / total >= 0.8 ? top.name : null;
 }

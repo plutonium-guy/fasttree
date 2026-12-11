@@ -2,14 +2,16 @@ import Papa from 'papaparse';
 import type { Table } from '../data/csv';
 import { isMissing } from '../data/detect';
 import { DataError, encodeFeatures } from '../data/encode';
-import { futureTable, isoDate, stepWords } from '../data/forecast';
+import { driftOf, type Drift } from '../data/drift';
+import { futureRows, isoDate, stepWords, stepsOf, type Future } from '../data/forecast';
+import { calibrate } from '../tuner/metrics';
 import { fileColumns, fromDecimalComma, writtenCells } from '../data/reading';
 import type { Engine } from '../engine/engine';
 import type { Schema } from '../data/encode';
 import type { Task } from '../types';
 import type { ModelFile } from './modelFile';
 import { labelNames } from './labels';
-import { openModel } from './open';
+import { mix, modelList, openModel } from './open';
 
 export interface PredictionResult {
   csv: string;
@@ -20,6 +22,8 @@ export interface PredictionResult {
   probabilityOf: string | null;
   /** A forecast: what to draw. */
   forecast?: ForecastView;
+  /** How far the file's columns lie from the rows the model learned from, where that can be told. */
+  drift?: Drift;
 }
 
 /** The end of each history and what follows it. At most a few series are kept for drawing. */
@@ -32,6 +36,11 @@ export interface ForecastView {
   dropped: number;
   gaps: number;
   short: number;
+  /** Missing dates filled with the value before them. */
+  filled: number;
+  /** Columns the model takes as known in advance, and forecast dates for which one of them had no value. */
+  known: string[];
+  blind: number;
   series: { name: string | null; history: { when: string; value: number }[]; next: { when: string; value: number; low: number | null; high: number | null }[] }[];
 }
 
@@ -83,25 +92,22 @@ export interface OneAnswer {
 
 /** Runs the model over encoded rows: predictions, and each row's reasons when asked. */
 function run(engine: Engine, m: ModelFile, enc: ReturnType<typeof encodeFeatures>, wantReasons: boolean) {
-  const dataset = engine.createDataset(m.engine, enc.x, enc.rows, enc.cols, null, enc.catIdx);
   let raw: Float64Array;
   let contrib: Float64Array | null = null;
   let expected: number;
+  const model = openModel(engine, m);
   try {
-    const model = openModel(engine, m);
-    try {
-      expected = model.outputs;
-      raw = model.predict(dataset);
-      if (wantReasons) contrib = model.contrib(dataset);
-    } finally {
-      model.free();
-    }
+    expected = model.outputs;
+    ({ raw, contrib } = model.ask(enc, wantReasons));
   } finally {
-    dataset.free();
+    model.free();
   }
   if (raw.length !== enc.rows * expected || raw.some((v) => !Number.isFinite(v))) {
     throw new DataError('The model produced a prediction that is not a number, so no result was written. The model file may be damaged.');
   }
+  // Two answers: the model's own chance, corrected to how often the answer turned out true.
+  const cal = m.schema.task === 'binary' ? m.schema.calibration : undefined;
+  if (cal) raw = raw.map((p) => calibrate(p, cal));
   return { raw, contrib, expected };
 }
 
@@ -178,6 +184,7 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { rea
   const s = m.schema;
   const enc = encodeFeatures(t, s);
   const { raw, contrib, expected } = run(engine, m, enc, opts.reasons === true);
+  const drift = driftOf(s, enc);
 
   let added: string[];
   const cells: string[][] = [];
@@ -245,6 +252,7 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { rea
     unseenCategories: enc.unseenCategories,
     unparsedNumbers: enc.unparsedNumbers,
     probabilityOf: s.task === 'binary' ? (s.classLabels[1] ?? null) : null,
+    ...(drift ? { drift } : {}),
   };
 }
 
@@ -252,30 +260,66 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { rea
 const SERIES_DRAWN = 6;
 const HISTORY_DRAWN = 90;
 
+/** One library's models of a forecasting file, one per look-ahead (or the single one of an older file). */
+function stepTexts(text: string, steps: number, listed: boolean): string[] {
+  return listed ? modelList(text, steps) : [text];
+}
+
 /** The moments after the end of the history in `t`, per series: a CSV of them, and what to draw. */
 export function forecastNext(engine: Engine, m: ModelFile, t: Table): PredictionResult {
   const s = m.schema;
   const spec = s.forecast;
   if (!spec) throw new DataError('This model does not forecast.');
-  const { table, futures, series, dropped, gaps, short } = futureTable(t, s);
-  const enc = encodeFeatures(table, s);
-  const { raw } = run(engine, m, enc, false);
-  const bandOf = (key: string): [number, number] | null => spec.bands?.[key] ?? spec.band ?? null;
-  const anyBand = futures.some((f) => bandOf(f.series) !== null);
+  const steps = stepsOf(spec);
+  const listed = spec.steps !== undefined && spec.steps.length > 0;
+  const { tables, futures, series, dropped, gaps, filled, short } = futureRows(t, s);
+  const main = stepTexts(m.nativeModel, steps.length, listed);
+  const other = m.blend ? stepTexts(m.blend.nativeModel, steps.length, listed) : null;
+  let unseen = 0;
+  // The change each look-ahead's model expects for its rows.
+  const changes = tables.map((table, i): Float64Array => {
+    if (table.rows === 0) return new Float64Array(0);
+    const enc = encodeFeatures(table, s);
+    unseen += enc.unseenCategories;
+    const ask = (name: ModelFile['engine'], text: string): Float64Array => {
+      const data = engine.createDataset(name, enc.x, enc.rows, enc.cols, null, enc.catIdx);
+      try {
+        const booster = engine.loadBooster(name, text);
+        try {
+          return booster.predict(data);
+        } finally {
+          booster.free();
+        }
+      } finally {
+        data.free();
+      }
+    };
+    const a = ask(m.engine, main[i]!);
+    // Each look-ahead mixes the two libraries in the share that suited it.
+    const out = other && m.blend ? mix(a, ask(m.blend.engine, other[i]!), steps[i]?.weight ?? m.blend.weight) : a;
+    if (out.length !== table.rows || out.some((v) => !Number.isFinite(v))) {
+      throw new DataError('The model produced a prediction that is not a number, so no result was written. The model file may be damaged.');
+    }
+    return out;
+  });
+  const bandOf = (f: Future): [number, number] | null => steps[f.model]?.bands?.[f.series] ?? steps[f.model]?.band ?? null;
+  const anyBand = futures.some((f) => bandOf(f) !== null);
   const several = spec.series !== null;
   const fields = [...(several ? [spec.series!] : []), spec.date, s.target, ...(anyBand ? [`${s.target} (low)`, `${s.target} (high)`] : [])];
   const data: string[][] = [];
   const next = new Map<string, ForecastView['series'][number]['next']>();
-  futures.forEach((f, i) => {
-    const value = f.base + raw[i]!;
-    const band = bandOf(f.series);
+  let blind = 0;
+  for (const f of futures) {
+    const value = f.base + changes[f.model]![f.row]!;
+    const band = bandOf(f);
     const low = band ? value + band[0] : null;
     const high = band ? value + band[1] : null;
+    if (f.blind) blind++;
     data.push([...(several ? [f.series] : []), isoDate(f.day), formatValue(value), ...(anyBand ? [low === null ? '' : formatValue(low), high === null ? '' : formatValue(high)] : [])]);
     let list = next.get(f.series);
     if (!list) next.set(f.series, (list = []));
     list.push({ when: isoDate(f.day), value, low, high });
-  });
+  }
   const drawn = series
     .filter((x) => next.has(x.key))
     .sort((a, b) => b.y.length - a.y.length)
@@ -291,9 +335,12 @@ export function forecastNext(engine: Engine, m: ModelFile, t: Table): Prediction
   return {
     csv: Papa.unparse({ fields, data }, { delimiter: ',', newline: '\n', header: true }),
     rows: futures.length,
-    unseenCategories: enc.unseenCategories,
+    unseenCategories: unseen,
     unparsedNumbers: 0,
     probabilityOf: null,
-    forecast: { target: s.target, ahead: stepWords(spec.step, spec.horizon), seriesCount: next.size, dropped, gaps, short, series: drawn },
+    forecast: {
+      target: s.target, ahead: stepWords(spec.step, spec.horizon), seriesCount: next.size, dropped, gaps, filled, short,
+      known: spec.known ?? [], blind, series: drawn,
+    },
   };
 }
