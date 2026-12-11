@@ -144,7 +144,9 @@ describe('detectTask', () => {
   it('11 whole numbers regression', () => {
     const r = ok(detectTask(gen((i) => String(i % 11))));
     expect(r.task).toBe('regression');
-    expect(r.classLabels).toEqual([]);
+    // Few enough different values that the person may ask for categories instead.
+    expect(r.alternatives).toEqual(['multiclass']);
+    expect(r.classLabels).toHaveLength(11);
   });
   it('floats regression', () => expect(ok(detectTask(gen((i) => String(i * 0.3)))).task).toBe('regression'));
   it('one distinct value errors', () => expect(detectTask(gen(() => 'a')).ok).toBe(false));

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { strToU8, zipSync } from 'fflate';
 import { csvFile, parseCsv, type CsvFile } from './data';
-import { TRAINING_TIMEOUT, byId, download, expect, openOptions, test } from './helpers';
+import { TRAINING_TIMEOUT, byId, download, expect, openOptions, test, uploadCsv } from './helpers';
 
 /** A small workbook: text, numbers, a date column (style 1) and a shared string, on the first sheet. */
 function workbook(): CsvFile {
@@ -188,4 +188,37 @@ test('once opened, the page works without a connection', async ({ page, context,
   await byId(page, 'target-select').selectOption('price');
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
   await context.setOffline(false);
+});
+
+test('the page shows how it read the column, lets the person choose another way, and says what training will do', async ({ page }) => {
+  const rows = Array.from({ length: 300 }, (_, i) => [new Date(Date.UTC(2023, 0, 2) + i * 86_400_000).toISOString().slice(0, 10), String((i * 7) % 13), ['a', 'b', 'c'][i % 3]!, String(18 + (i % 30))]);
+  await page.goto('./');
+  await uploadCsv(page, csvFile('people.csv', ['day', 'score', 'group', 'age'], rows), 300);
+  await byId(page, 'target-select').selectOption('age');
+  await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
+  await byId(page, 'how-toggle').click();
+  await expect(byId(page, 'how-facts')).toHaveText('“age” has 300 filled cells, all whole numbers, with 30 different values.');
+  await expect(byId(page, 'how-rule')).toContainText('more than 10 different values are taken as amounts');
+  await expect(byId(page, 'kind-regression')).toBeChecked();
+  await expect(byId(page, 'kind-binary')).toBeDisabled();
+  await expect(byId(page, 'kind-why-binary')).toContainText('30 different values, not two');
+  await expect(byId(page, 'plan').locator('li')).toHaveCount(4);
+  await expect(byId(page, 'plan')).toContainText('about 60 (a fifth');
+  await expect(byId(page, 'plan')).toContainText('squared error');
+
+  // The person overrules the page: ages as categories.
+  await byId(page, 'kind-multiclass').check();
+  await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'multiclass');
+  await expect(byId(page, 'task-summary')).toContainText('30 different values');
+  await expect(byId(page, 'how-rule')).toContainText('You chose otherwise below.');
+  await expect(byId(page, 'plan')).toContainText('log loss over all categories');
+  await expect(byId(page, 'train-button')).toBeEnabled();
+
+  // Or a number followed over time: the forecast choices switch on with it.
+  await byId(page, 'kind-forecast').check();
+  await expect(byId(page, 'task-summary')).toContainText('forecast it 7 steps ahead');
+  await expect(byId(page, 'plan')).toContainText('Build rows from the history');
+  if (process.env.SHOT) await byId(page, 'how').screenshot({ path: process.env.SHOT });
+  await byId(page, 'kind-regression').check();
+  await expect(byId(page, 'task-summary')).toHaveText('“age” holds numbers, so the model will predict a number.');
 });

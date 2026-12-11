@@ -22,6 +22,15 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    it understood: a number, one of two answers, one of several categories, or several labels at
    once. Where another reading is possible you can switch to it.
 
+   **How this was decided, and what happens when you train** unfolds the reasoning: what the page
+   counted in the column (filled and empty cells, numbers or text, how many different values),
+   the rule that applied, and every way the column could be predicted, with the reason for each
+   one that is not possible. Pick another there to overrule the page: a number with up to 50
+   different values can be made categories, and a number in a file with dates can be forecast
+   over time. Below that, a step-by-step account of what pressing Train will do with your
+   current choices: which rows are set aside, how the columns are prepared, what the search aims
+   at and for how long, and how the result is checked.
+
    **Several labels per row** come in two shapes. A column whose cells list labels
    (`urgent; billing`, separated by `;`, `|` or `,`) is recognised as such: the model then says
    for each label whether a row has it, and an empty cell means none. Or, with a yes/no column

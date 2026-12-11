@@ -29,6 +29,8 @@ export type UiEvent =
   /** Show the pictures of this column. */
   | { type: 'lookAt'; column: string }
   | { type: 'taskChosen'; task: Task }
+  /** A way to predict the column, forecasting included. */
+  | { type: 'wayChosen'; way: Task | 'forecast' }
   | { type: 'featureToggled'; name: string; checked: boolean }
   | { type: 'kindChosen'; name: string; kind: FeatureKind }
   | { type: 'effortChosen'; effort: Effort }
@@ -681,6 +683,17 @@ function onUi(state: AppState, e: UiEvent): AppState {
         look: { column: e.column, asked, summary: s.look.column === e.column ? s.look.summary : null },
         outbox: [{ type: 'describe', column: e.column, target: known ? s.target : null, task: known ? s.task : null, id: asked }],
       };
+    }
+    case 'wayChosen': {
+      if (s.training !== null) return s;
+      const options = taskOptions(s);
+      if (e.way === 'forecast') {
+        if (!options.includes('regression') || dateColumns(s).length === 0) return s;
+        return { ...s, task: 'regression', also: [], forecast: { ...s.forecast, on: true } };
+      }
+      if (!options.includes(e.way)) return s;
+      // A plain number is each row on its own: forecasting is switched off.
+      return { ...s, task: e.way, also: e.way === 'binary' ? s.also : [], forecast: e.way === 'regression' ? { ...s.forecast, on: false } : s.forecast };
     }
     case 'taskChosen':
       if (!taskOptions(s).includes(e.task)) return s;

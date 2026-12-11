@@ -1208,3 +1208,17 @@ fieldset.known { border: 0; padding: 0; margin: 0.6rem 0 0; }
 fieldset.known legend { font-weight: 600; padding: 0; }
 .check-table th[scope='row'] { font-weight: 500; }
 .check h4 { margin: 1.2rem 0 0.2rem; }
+
+/* ---------- How it was decided ---------- */
+.fold-body h4 { margin: 1.1rem 0 0.3rem; }
+.fold-body h4:first-child { margin-top: 0; }
+fieldset.kinds { border: 0; padding: 0; margin: 0; }
+.kind { display: grid; grid-template-columns: auto 1fr; gap: 0 0.6rem; align-items: start; padding: 0.45rem 0; border-top: 1px solid var(--line, #e3e5ea); }
+.kind:first-of-type { border-top: 0; }
+.kind input { margin-top: 0.3rem; }
+.kind label { display: grid; gap: 0.1rem; }
+.kind-name { font-weight: 600; }
+.kind-tag { font-weight: 400; color: var(--muted, #5a6070); }
+.kind-does, .kind-why { font-size: 0.92rem; color: var(--muted, #5a6070); }
+.kind.is-off .kind-name { color: var(--muted, #5a6070); }
+ol.plan { margin: 0.2rem 0 0.6rem; padding-left: 1.3rem; display: grid; gap: 0.45rem; }

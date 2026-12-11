@@ -1,3 +1,4 @@
+import { HowDecided } from './HowDecided';
 import type { Effort } from '../tuner/tune';
 import type { Task } from '../types';
 import type { Dispatch } from './App';
@@ -185,6 +186,8 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
           </select>
         </div>
       )}
+
+      {state.detecting === 0 && <HowDecided state={state} dispatch={dispatch} locked={locked} />}
 
       {more.length > 0 && (
         <details class="fold" open={state.also.length > 0}>

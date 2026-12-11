@@ -110,9 +110,29 @@ export function detectColumns(t: Table): ColumnInfo[] {
   });
 }
 
+/** What was counted in the column to predict, and the rule that decided how to predict it. */
+export interface TargetFacts {
+  /** Cells that are not empty. */
+  filled: number;
+  empty: number;
+  /** Different values among them (as numbers when the column is one). */
+  distinct: number;
+  /** Filled cells that read as a number. */
+  numbers: number;
+  /** Every number is a whole number. */
+  whole: boolean;
+  /** The rule that applied, as a sentence. */
+  rule: string;
+}
+
+/** Most different values a column may have to be predicted as categories. */
+export const MAX_CLASSES = 50;
+/** Whole numbers with at most this many different values are taken as categories. */
+export const FEW_VALUES = 10;
+
 export type TaskDetection =
   /** `multi`: set when cells hold several labels each; the labels and what separates them. */
-  | { ok: true; task: Task; alternatives: Task[]; classLabels: string[]; multi?: { separator: string; labels: string[] } }
+  | { ok: true; task: Task; alternatives: Task[]; classLabels: string[]; multi?: { separator: string; labels: string[] }; /** Absent in a session saved by an earlier version. */ facts?: TargetFacts }
   | { ok: false; error: string };
 
 /**
@@ -143,27 +163,43 @@ export function detectTask(targetCells: string[]): TaskDetection {
   }
 
   const { numeric, whole, texts } = profileNumeric(present);
-  if (numeric >= NUMERIC_SHARE * present.length) {
+  const isNumber = numeric >= NUMERIC_SHARE * present.length;
+  const facts = (rule: string): TargetFacts => ({
+    filled: present.length, empty: targetCells.length - present.length, distinct: isNumber ? texts.size : labels.length, numbers: numeric, whole: isNumber && whole, rule,
+  });
+  if (isNumber) {
     if (texts.size < 2) {
       return { ok: false, error: 'The target column has only one distinct numeric value, so there is nothing to predict.' };
     }
-    if (whole && texts.size <= 10) {
+    const classes: Task = texts.size === 2 ? 'binary' : 'multiclass';
+    if (whole && texts.size <= FEW_VALUES) {
       const classLabels = classLabelsOf(targetCells).labels;
       return {
         ok: true,
-        task: texts.size === 2 ? 'binary' : 'multiclass',
+        task: classes,
         alternatives: ['regression'],
         classLabels,
+        facts: facts(`Whole numbers with ${FEW_VALUES} or fewer different values are usually codes or grades, so each value is taken as a category.`),
       };
     }
-    return { ok: true, task: 'regression', alternatives: [], classLabels: [] };
+    // A number by default; with few enough different values the person may still ask for categories.
+    if (texts.size <= MAX_CLASSES) {
+      return {
+        ok: true, task: 'regression', alternatives: [classes], classLabels: classLabelsOf(targetCells).labels,
+        facts: facts(whole ? `Whole numbers with more than ${FEW_VALUES} different values are taken as amounts, so the model predicts a number.` : 'Numbers with decimals are amounts, so the model predicts a number.'),
+      };
+    }
+    return { ok: true, task: 'regression', alternatives: [], classLabels: [], facts: facts('Numbers with many different values are amounts, so the model predicts a number.') };
   }
 
   const multi = severalLabels(present);
   if (multi) {
-    return { ok: true, task: 'multilabel', alternatives: labels.length <= 50 ? ['multiclass'] : [], classLabels: labels, multi };
+    return {
+      ok: true, task: 'multilabel', alternatives: labels.length <= MAX_CLASSES ? ['multiclass'] : [], classLabels: labels, multi,
+      facts: facts(`Many cells hold several values separated by “${multi.separator}”, so each value is taken as a label a row can have or not.`),
+    };
   }
-  if (labels.length > 50) {
+  if (labels.length > MAX_CLASSES) {
     return {
       ok: false,
       error: `The target column has ${labels.length} distinct text values. It looks like an ID or free text, which cannot be predicted.`,
@@ -174,6 +210,7 @@ export function detectTask(targetCells: string[]): TaskDetection {
     task: labels.length === 2 ? 'binary' : 'multiclass',
     alternatives: [],
     classLabels: labels,
+    facts: facts(labels.length === 2 ? 'Text with two different values: the model picks one of the two.' : `Text with ${labels.length} different values: each is a category and the model picks one.`),
   };
 }
 
