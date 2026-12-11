@@ -8,3 +8,4 @@ spike/out/
 node_modules/
 dist/
 .DS_Store
+.superpowers/
