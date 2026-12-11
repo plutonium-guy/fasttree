@@ -1,0 +1,6 @@
+[submodule "engine/third_party/xgboost"]
+	path = engine/third_party/xgboost
+	url = https://github.com/dmlc/xgboost.git
+[submodule "engine/third_party/lightgbm"]
+	path = engine/third_party/lightgbm
+	url = https://github.com/microsoft/LightGBM.git

@@ -1,0 +1,117 @@
+import { describe, expect, it } from 'vitest';
+import type { Table } from '../../src/data/csv';
+import { detectColumns, detectTask, isMissing, parseNumber, sizeWarning } from '../../src/data/detect';
+
+const N = 1000;
+const col = (cells: string[]): Table => ({ headers: ['c'], columns: [cells], rows: cells.length });
+const kind = (cells: string[]) => detectColumns(col(cells))[0]!;
+const gen = (f: (i: number) => string) => Array.from({ length: N }, (_, i) => f(i));
+
+describe('isMissing / parseNumber', () => {
+  it('detects missing', () => {
+    for (const s of ['', ' ', 'NA', 'n/a', 'NaN', 'null', 'None', ' none ']) expect(isMissing(s)).toBe(true);
+    expect(isMissing('0')).toBe(false);
+    expect(isMissing('no')).toBe(false);
+  });
+  it('parses numbers', () => {
+    expect(parseNumber(' 3 ')).toBe(3);
+    expect(parseNumber('1e5')).toBe(100000);
+    for (const s of ['-', 'inf', 'Infinity', 'abc', '', 'NA']) expect(parseNumber(s)).toBeNaN();
+  });
+});
+
+describe('detectColumns', () => {
+  it('floats are numeric', () => expect(kind(gen((i) => (i * 0.37 + 0.11).toFixed(3))).kind).toBe('numeric'));
+  it('4-value text is categorical', () => expect(kind(gen((i) => 'abcd'[i % 4]!)).kind).toBe('categorical'));
+  it('whole numbers: 10 distinct categorical, 11 numeric', () => {
+    expect(kind(gen((i) => String(i % 10))).kind).toBe('categorical');
+    expect(kind(gen((i) => String(i % 11))).kind).toBe('numeric');
+  });
+  it('unique text is ID skip', () => {
+    const k = kind(gen((i) => 'id' + i));
+    expect(k.kind).toBe('skip');
+    expect(k.reason).toMatch(/ID/);
+  });
+  it('256 distinct text skip, 255 categorical', () => {
+    const k = kind(gen((i) => 'v' + (i % 256)));
+    expect(k.kind).toBe('skip');
+    expect(k.reason).toMatch(/too many categories/i);
+    expect(kind(gen((i) => 'v' + (i % 255))).kind).toBe('categorical');
+  });
+  it('constant skip', () => {
+    const k = kind(gen(() => 'same'));
+    expect(k.kind).toBe('skip');
+    expect(k.reason).toMatch(/constant/i);
+  });
+  it('dates skip', () => {
+    const cells = gen((i) => (i < 920 ? `2024-01-${String((i % 28) + 1).padStart(2, '0')}` : 'later'));
+    const k = kind(cells);
+    expect(k.kind).toBe('skip');
+    expect(k.reason).toMatch(/date/i);
+  });
+  it('reports missing and distinct', () => {
+    const k = kind(gen((i) => (i % 10 === 0 ? 'NA' : 'abc'[i % 3]!)));
+    expect(k.missing).toBe(100);
+    expect(k.distinct).toBe(3);
+    expect(k.kind).toBe('categorical');
+  });
+  it('numeric with a few junk cells stays numeric (>=95%)', () => {
+    expect(kind(gen((i) => (i < 20 ? 'oops' : (i * 0.5).toString()))).kind).toBe('numeric');
+  });
+});
+
+describe('detectTask', () => {
+  const ok = (r: ReturnType<typeof detectTask>) => {
+    if (!r.ok) throw new Error('expected ok: ' + r.error);
+    return r;
+  };
+  it('binary text', () => {
+    const r = ok(detectTask(gen((i) => (i % 2 ? 'yes' : 'no'))));
+    expect(r.task).toBe('binary');
+    expect(r.classLabels).toEqual(['no', 'yes']);
+    expect(r.alternatives).toEqual([]);
+  });
+  it('binary 0/1', () => {
+    const r = ok(detectTask(gen((i) => String(i % 2))));
+    expect(r.task).toBe('binary');
+    expect(r.alternatives).toContain('regression');
+    expect(r.classLabels).toEqual(['0', '1']);
+  });
+  it('multiclass text', () => {
+    const r = ok(detectTask(gen((i) => 'abc'[i % 3]!)));
+    expect(r.task).toBe('multiclass');
+    expect(r.classLabels).toEqual(['a', 'b', 'c']);
+  });
+  it('51 text values errors', () => {
+    const r = detectTask(gen((i) => 'v' + (i % 51)));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/ID|free text/);
+  });
+  it('1-5 multiclass with regression alternative', () => {
+    const r = ok(detectTask(gen((i) => String((i % 5) + 1))));
+    expect(r.task).toBe('multiclass');
+    expect(r.alternatives).toEqual(['regression']);
+    expect(r.classLabels).toEqual(['1', '2', '3', '4', '5']);
+  });
+  it('11 whole numbers regression', () => {
+    const r = ok(detectTask(gen((i) => String(i % 11))));
+    expect(r.task).toBe('regression');
+    expect(r.classLabels).toEqual([]);
+  });
+  it('floats regression', () => expect(ok(detectTask(gen((i) => String(i * 0.3)))).task).toBe('regression'));
+  it('one distinct value errors', () => expect(detectTask(gen(() => 'a')).ok).toBe(false));
+  it('ignores missing', () => {
+    const r = ok(detectTask(['yes', 'no', '', 'NA', 'yes', 'null']));
+    expect(r.task).toBe('binary');
+    expect(r.classLabels).toEqual(['no', 'yes']);
+  });
+  it('all missing errors', () => expect(detectTask(['', 'NA']).ok).toBe(false));
+});
+
+describe('sizeWarning', () => {
+  it('warns on big input', () => {
+    expect(sizeWarning(500_001, 0)).not.toBeNull();
+    expect(sizeWarning(10, 200 * 1024 * 1024 + 1)).not.toBeNull();
+    expect(sizeWarning(500_000, 1)).toBeNull();
+  });
+});
