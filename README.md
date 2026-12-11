@@ -222,6 +222,8 @@ NOTICE                licences of all third-party code in the built site
 
 ## Licences
 
+fasttree's own code is licensed under the Apache License 2.0; see [`LICENSE`](LICENSE).
+
 The page ships compiled code from XGBoost (Apache License 2.0) and LightGBM (MIT License), the
 third-party code they bundle (dmlc-core, Eigen, fmt, fast_double_parser, nanoarrow), the Emscripten
 runtime, and the JavaScript libraries Preact and PapaParse (MIT). Their licence texts are in
