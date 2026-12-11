@@ -1,0 +1,119 @@
+import { EngineError, type Booster, type Dataset, type Engine } from '../engine/types';
+import type { EngineName, Task } from '../types';
+import { takeRows, type Encoded } from '../data/encode';
+import type { Fold } from '../data/split';
+import { computeScores, type Scores } from './metrics';
+import { shouldPrune } from './pruner';
+import { engineParams, type Params } from './spaces';
+import type { FinishedTrial } from './tpe';
+
+const MAX_ROUNDS = 2000;
+const EARLY_STOP = 50;
+const DEFAULT_SEED = 42;
+
+export interface TrialOutcome { params: Params; value: number; bestRound: number; curve: number[]; scores: Scores; state: 'done' | 'pruned' | 'cut'; }
+export interface TrialControl {
+  deadline: number;
+  now(): number;
+  cancelled(): boolean;
+  onRound?(round: number, value: number): void;
+  /** Seed passed to the engine params. Default 42. */
+  seed?: number;
+}
+export interface PreparedData {
+  task: Task;
+  numClass: number;
+  cols: number;
+  catIdx: number[];
+  folds: { train: Dataset; valid: Dataset; yValid: Float32Array }[];
+  free(): void;
+}
+
+/** Builds each fold's train/valid datasets once; every trial of this engine reuses them. */
+export function prepareData(engine: Engine, name: EngineName, e: Encoded, folds: Fold[], task: Task, numClass: number): PreparedData {
+  const created: Dataset[] = [];
+  const free = () => {
+    while (created.length) created.pop()!.free();
+  };
+  try {
+    const out = folds.map((f) => {
+      const tr = takeRows(e, f.train);
+      const train = engine.createDataset(name, tr.x, tr.rows, e.cols, tr.y, e.catIdx);
+      created.push(train);
+      const va = takeRows(e, f.valid);
+      const valid = engine.createDataset(name, va.x, va.rows, e.cols, va.y, e.catIdx, train);
+      created.push(valid);
+      return { train, valid, yValid: va.y };
+    });
+    return { task, numClass, cols: e.cols, catIdx: e.catIdx, folds: out, free };
+  } catch (err) {
+    free();
+    throw err;
+  }
+}
+
+/**
+ * Trains one booster per fold in lockstep, one round at a time. The trial value is the
+ * best fold-mean validation metric over rounds (lower is better).
+ * Throws EngineError if the engine fails or reports a non-finite metric.
+ */
+export function runTrial(engine: Engine, name: EngineName, data: PreparedData, params: Params,
+                         history: FinishedTrial[], ctl: TrialControl): TrialOutcome {
+  const boosters: Booster[] = [];
+  try {
+    const p = engineParams(name, data.task, data.numClass, params, ctl.seed ?? DEFAULT_SEED);
+    for (const f of data.folds) {
+      const b = engine.createBooster(name, f.train, p);
+      boosters.push(b);
+      b.setValid(f.valid);
+    }
+    const curve: number[] = [];
+    let value = Infinity;
+    let bestRound = 0;
+    let state: TrialOutcome['state'] = 'done';
+    for (let round = 1; round <= MAX_ROUNDS; round++) {
+      let sum = 0;
+      for (const b of boosters) {
+        b.update();
+        sum += b.evalValid();
+      }
+      const mean = sum / boosters.length;
+      if (!Number.isFinite(mean)) throw new EngineError(`${name} reported a non-finite validation metric at round ${round}.`);
+      curve.push(mean);
+      if (mean < value) {
+        value = mean;
+        bestRound = round;
+      }
+      ctl.onRound?.(round, mean);
+      if (round - bestRound >= EARLY_STOP) break;
+      if (shouldPrune(history, round, mean)) {
+        state = 'pruned';
+        break;
+      }
+      if (round < MAX_ROUNDS && (ctl.now() >= ctl.deadline || ctl.cancelled())) {
+        state = 'cut';
+        break;
+      }
+    }
+    return { params, value, bestRound, curve, scores: averageScores(data, boosters, bestRound, value), state };
+  } finally {
+    for (const b of boosters) b.free();
+  }
+}
+
+function averageScores(data: PreparedData, boosters: Booster[], bestRound: number, tuning: number): Scores {
+  const sums: Record<string, number> = {};
+  const counts: Record<string, number> = {};
+  data.folds.forEach((f, i) => {
+    const b = boosters[i]!;
+    const s = computeScores(data.task, f.yValid, b.predict(f.valid, bestRound), b.numOutputs());
+    for (const [k, v] of Object.entries(s)) {
+      if (v === undefined) continue;
+      sums[k] = (sums[k] ?? 0) + v;
+      counts[k] = (counts[k] ?? 0) + 1;
+    }
+  });
+  const out: Scores = { tuning };
+  for (const k of Object.keys(sums) as (keyof Omit<Scores, 'tuning'>)[]) out[k] = sums[k]! / counts[k]!;
+  return out;
+}

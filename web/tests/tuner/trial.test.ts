@@ -1,0 +1,150 @@
+import { describe, it, expect } from 'vitest';
+import { prepareData, runTrial, type TrialControl } from '../../src/tuner/trial';
+import { EngineError } from '../../src/engine/types';
+import { DEFAULTS, engineParams } from '../../src/tuner/spaces';
+import type { FinishedTrial } from '../../src/tuner/tpe';
+import type { Encoded } from '../../src/data/encode';
+import type { Fold } from '../../src/data/split';
+import { FakeEngine, type FakeOptions } from './fakeEngine';
+
+const ROWS = 10;
+const enc: Encoded = {
+  x: Float32Array.from({ length: ROWS * 2 }, (_, i) => i),
+  y: Float32Array.from({ length: ROWS }, (_, i) => i * 10),
+  rows: ROWS, cols: 2, catIdx: [1], droppedRows: 0,
+};
+const folds: Fold[] = [
+  { train: Int32Array.from([2, 3, 4, 5, 6, 7, 8, 9]), valid: Int32Array.from([0, 1]) },
+  { train: Int32Array.from([0, 1, 2, 3, 4, 5, 6, 7]), valid: Int32Array.from([8, 9]) },
+];
+
+function setup(opts: FakeOptions = {}) {
+  const fake = new FakeEngine(opts);
+  const data = prepareData(fake, 'xgboost', enc, folds, 'regression', 0);
+  return { fake, data };
+}
+const ctl = (fake: FakeEngine, over: Partial<TrialControl> = {}): TrialControl => ({
+  deadline: Infinity, now: fake.now, cancelled: () => false, ...over,
+});
+const P = DEFAULTS.xgboost;
+
+describe('prepareData', () => {
+  it('builds one train and one valid dataset per fold and frees them all', () => {
+    const { fake, data } = setup();
+    expect(data.folds).toHaveLength(2);
+    expect(data.cols).toBe(2);
+    expect(data.catIdx).toEqual([1]);
+    expect(fake.datasetsCreated).toBe(4);
+    expect(data.folds[0]!.train.rows).toBe(8);
+    expect(data.folds[0]!.valid.rows).toBe(2);
+    expect(Array.from(data.folds[1]!.yValid)).toEqual([80, 90]);
+    expect(fake.datasets[1]!.reference).toBe(fake.datasets[0]);
+    data.free();
+    expect(fake.datasetsFreed).toBe(4);
+  });
+});
+
+describe('runTrial', () => {
+  it('advances folds in lockstep; value is the min fold-mean; stops 50 rounds after the best', () => {
+    // fold0 (r-4)^2+1, fold1 (r-6)^2+1 -> mean minimal at r=5 with value 2
+    const { fake, data } = setup({ curve: (c) => (c.fold === 0 ? (c.round - 4) ** 2 : (c.round - 6) ** 2) + 1 });
+    const rounds: number[] = [];
+    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake, { onRound: (r) => rounds.push(r) }));
+    expect(out.state).toBe('done');
+    expect(out.bestRound).toBe(5);
+    expect(out.value).toBe(2);
+    expect(out.curve).toHaveLength(55);
+    expect(out.curve[4]).toBe(2);
+    expect(rounds).toEqual(Array.from({ length: 55 }, (_, i) => i + 1));
+    expect(fake.boosters.map((b) => b.rounds)).toEqual([55, 55]);
+    expect(out.params).toEqual(P);
+  });
+
+  it('does not count an equal value as an improvement', () => {
+    const { fake, data } = setup({ curve: (c) => (c.round <= 30 ? 1 / c.round : 1 / 30) });
+    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake));
+    expect(out.bestRound).toBe(30);
+    expect(out.curve).toHaveLength(80);
+  });
+
+  it('hard-caps at 2,000 rounds', () => {
+    const { fake, data } = setup();
+    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake));
+    expect(out.state).toBe('done');
+    expect(out.bestRound).toBe(2000);
+    expect(out.curve).toHaveLength(2000);
+    expect(fake.boosters[0]!.rounds).toBe(2000);
+  });
+
+  it('passes engineParams with the control seed to every fold booster', () => {
+    const { fake, data } = setup();
+    runTrial(fake, 'xgboost', data, P, [], ctl(fake, { seed: 7, deadline: 1 }));
+    const want = engineParams('xgboost', 'regression', 0, P, 7);
+    expect(fake.boosters.map((b) => b.params)).toEqual([want, want]);
+  });
+
+  it("returns 'pruned' when the median pruner fires, freeing its boosters", () => {
+    const history: FinishedTrial[] = Array.from({ length: 5 }, () => ({ params: {}, value: 1, curve: Array(20).fill(1) }));
+    const { fake, data } = setup({ curve: () => 10 });
+    const out = runTrial(fake, 'xgboost', data, P, history, ctl(fake));
+    expect(out.state).toBe('pruned');
+    expect(out.curve).toHaveLength(10);
+    expect(out.value).toBe(10);
+    expect(fake.boostersFreed).toBe(fake.boostersCreated);
+  });
+
+  it("returns 'cut' with the best round so far when the deadline passes", () => {
+    // 2 folds x 1 ms per update -> 2 ms per round; round 11 ends at t=22 >= 21
+    const { fake, data } = setup({ curve: (c) => (c.round - 5) ** 2 });
+    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake, { deadline: 21 }));
+    expect(out.state).toBe('cut');
+    expect(out.curve).toHaveLength(11);
+    expect(out.bestRound).toBe(5);
+    expect(out.value).toBe(0);
+    expect(fake.boostersFreed).toBe(2);
+  });
+
+  it("returns 'cut' when cancelled", () => {
+    const { fake, data } = setup();
+    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake, { cancelled: () => fake.time >= 6 }));
+    expect(out.state).toBe('cut');
+    expect(out.bestRound).toBe(3);
+    expect(fake.boostersFreed).toBe(2);
+  });
+
+  it('scores come from predict(valid, bestRound) per fold, averaged', () => {
+    const { fake, data } = setup({
+      curve: (c) => (c.round - 3) ** 2,
+      predict: (c) => Float64Array.from(c.y!, (v) => v + c.fold + 1), // MAE 1 on fold 0, 2 on fold 1
+    });
+    const out = runTrial(fake, 'xgboost', data, P, [], ctl(fake));
+    expect(out.bestRound).toBe(3);
+    expect(out.scores.tuning).toBe(out.value);
+    expect(out.scores.mae).toBeCloseTo(1.5, 12);
+    for (const [i, b] of fake.boosters.entries()) {
+      expect(b.predictCalls).toHaveLength(1);
+      expect(b.predictCalls[0]!.numIteration).toBe(3);
+      expect(b.predictCalls[0]!.dataset).toBe(data.folds[i]!.valid);
+    }
+  });
+
+  it('throws EngineError on a non-finite metric and frees its boosters', () => {
+    const { fake, data } = setup({ curve: (c) => (c.round === 4 ? NaN : 1) });
+    expect(() => runTrial(fake, 'xgboost', data, P, [], ctl(fake))).toThrow(EngineError);
+    expect(fake.boostersCreated).toBe(2);
+    expect(fake.boostersFreed).toBe(2);
+  });
+
+  it('frees boosters already created when a later createBooster throws', () => {
+    const fake = new FakeEngine();
+    const data = prepareData(fake, 'xgboost', enc, folds, 'regression', 0);
+    const orig = fake.createBooster.bind(fake);
+    let n = 0;
+    fake.createBooster = (...a) => {
+      if (++n === 2) throw new EngineError('boom');
+      return orig(...a);
+    };
+    expect(() => runTrial(fake, 'xgboost', data, P, [], ctl(fake))).toThrow('boom');
+    expect(fake.boostersFreed).toBe(fake.boostersCreated);
+  });
+});

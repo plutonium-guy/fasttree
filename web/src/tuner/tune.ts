@@ -1,0 +1,161 @@
+import { EngineError, type Booster, type Dataset, type Engine } from '../engine/types';
+import type { EngineName, Task } from '../types';
+import type { Encoded } from '../data/encode';
+import { makeSplits } from '../data/split';
+import type { Scores } from './metrics';
+import { Rng } from './rng';
+import { DEFAULTS, SPACES, engineParams, type Params } from './spaces';
+import { suggest, type FinishedTrial } from './tpe';
+import { prepareData, runTrial, type PreparedData, type TrialOutcome } from './trial';
+
+export const BUDGETS = { quick: 30_000, balanced: 120_000, thorough: 600_000 } as const;
+export type Effort = keyof typeof BUDGETS;
+export interface TuneProgress { phase: 'tuning' | 'finishing'; trial: number; engine: EngineName; bestByEngine: Partial<Record<EngineName, number>>; msLeft: number; }
+export interface EngineResult { engine: EngineName; version: string; params: Params; rounds: number; scores: Scores; trials: number; modelText: string; importance: number[]; }
+export interface TuneOptions {
+  effort: Effort;
+  seed: number;
+  now(): number;
+  cancelled(): boolean;
+  onProgress(p: TuneProgress): void;
+  yieldToEvents(): Promise<void>;
+  /** Replaces BUDGETS[effort] when set (tests). */
+  budgetMs?: number;
+}
+
+const ENGINES: EngineName[] = ['xgboost', 'lightgbm'];
+/** Trials per engine that alternate before the 70/30 split starts. */
+const WARMUP = 10;
+const BLOCK = 10;
+const LEADER_SLOTS = 7;
+const PROGRESS_EVERY = 10; // pruner checkpoint interval
+
+interface EngineState {
+  name: EngineName;
+  rng: Rng;
+  history: FinishedTrial[];
+  started: number;
+  best: TrialOutcome | null;
+}
+
+/** Tunes both engines within the time budget, then refits each one's best trial on all rows. Sorted best first. */
+export async function tune(engine: Engine, e: Encoded, task: Task, numClass: number, opts: TuneOptions): Promise<EngineResult[]> {
+  const budget = opts.budgetMs ?? BUDGETS[opts.effort];
+  const start = opts.now();
+  const deadline = start + budget;
+  const folds = makeSplits(e.y, task, new Rng(opts.seed));
+  const states: EngineState[] = ENGINES.map((name, i) => ({ name, rng: new Rng(opts.seed + i), history: [], started: 0, best: null }));
+  const bestByEngine = () => {
+    const out: Partial<Record<EngineName, number>> = {};
+    for (const s of states) if (s.best) out[s.name] = s.best.value;
+    return out;
+  };
+  let lastError = '';
+  let trial = 0;
+
+  const prepared: PreparedData[] = [];
+  try {
+    for (const s of states) prepared.push(prepareData(engine, s.name, e, folds, task, numClass));
+    let leader: EngineState = states[0]!;
+    for (;;) {
+      if (opts.cancelled()) break;
+      // An engine without any trial always gets its first one, so both engines appear in the result.
+      const pending = states.find((s) => s.started === 0);
+      if (opts.now() >= deadline && !pending) break;
+      let s: EngineState;
+      if (opts.now() >= deadline) s = pending!;
+      else if (trial < WARMUP * states.length) s = states[trial % states.length]!;
+      else {
+        const slot = (trial - WARMUP * states.length) % BLOCK;
+        if (slot === 0) leader = pickLeader(states);
+        s = slot < LEADER_SLOTS ? leader : states.find((x) => x !== leader)!;
+      }
+      await opts.yieldToEvents();
+      if (opts.cancelled()) break;
+
+      trial++;
+      const first = s.started === 0;
+      s.started++;
+      const trialStart = opts.now();
+      const progress = () => opts.onProgress({
+        phase: 'tuning', trial, engine: s.name, bestByEngine: bestByEngine(), msLeft: Math.max(0, deadline - opts.now()),
+      });
+      progress();
+      const params = first ? { ...DEFAULTS[s.name] } : suggest(SPACES[s.name], s.history, s.rng);
+      let out: TrialOutcome;
+      try {
+        out = runTrial(engine, s.name, prepared[states.indexOf(s)]!, params, s.history, {
+          deadline: first ? trialStart + budget / 4 : deadline,
+          now: opts.now,
+          cancelled: opts.cancelled,
+          seed: opts.seed,
+          onRound: (round) => {
+            if (round % PROGRESS_EVERY === 0) progress();
+          },
+        });
+      } catch (err) {
+        if (!(err instanceof EngineError)) throw err;
+        lastError = err.message;
+        continue;
+      }
+      s.history.push({ params: out.params, value: out.value, curve: out.curve });
+      if (!s.best || out.value < s.best.value) s.best = out;
+    }
+  } finally {
+    for (const p of prepared) p.free();
+  }
+
+  const done = states.filter((s) => s.best);
+  if (done.length === 0) {
+    throw new Error(`No model could be trained.${lastError ? ` Last engine error: ${lastError}` : ''}`);
+  }
+  // cancelled() is a level: if it was already set when tuning stopped, that stop asked for the refit.
+  // Only a cancel that first appears during finishing discards the run.
+  const stoppedInTuning = opts.cancelled();
+  const cancelledInFinishing = () => !stoppedInTuning && opts.cancelled();
+  const results: EngineResult[] = [];
+  for (const s of done) {
+    const best = s.best!;
+    opts.onProgress({ phase: 'finishing', trial, engine: s.name, bestByEngine: bestByEngine(), msLeft: 0 });
+    await opts.yieldToEvents();
+    results.push(refit(engine, s, best, e, task, numClass, opts.seed, cancelledInFinishing));
+  }
+  return results.sort((a, b) => a.scores.tuning - b.scores.tuning);
+}
+
+/** Lower best value leads; an engine without a successful trial never leads. Ties go to the first engine. */
+function pickLeader(states: EngineState[]): EngineState {
+  let leader = states[0]!;
+  for (const s of states.slice(1)) {
+    if (s.best && (!leader.best || s.best.value < leader.best.value)) leader = s;
+  }
+  return leader;
+}
+
+function refit(engine: Engine, s: EngineState, best: TrialOutcome, e: Encoded, task: Task, numClass: number,
+               seed: number, cancelled: () => boolean): EngineResult {
+  let data: Dataset | null = null;
+  let booster: Booster | null = null;
+  try {
+    if (cancelled()) throw new Error('cancelled');
+    data = engine.createDataset(s.name, e.x, e.rows, e.cols, e.y, e.catIdx);
+    booster = engine.createBooster(s.name, data, engineParams(s.name, task, numClass, best.params, seed));
+    for (let r = 0; r < best.bestRound; r++) {
+      if (cancelled()) throw new Error('cancelled');
+      booster.update();
+    }
+    return {
+      engine: s.name,
+      version: engine.version(s.name),
+      params: best.params,
+      rounds: best.bestRound,
+      scores: best.scores,
+      trials: s.started,
+      modelText: booster.save(),
+      importance: Array.from(booster.importanceGain(e.cols)),
+    };
+  } finally {
+    booster?.free();
+    data?.free();
+  }
+}
