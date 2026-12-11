@@ -71,6 +71,9 @@ export function App() {
         <p>
           Models are trained by the real XGBoost and LightGBM libraries, compiled to run inside this browser tab.
         </p>
+        <p>
+          <a href="./THIRD_PARTY_NOTICES.txt">Licences of the software included in this page</a>
+        </p>
       </footer>
     </main>
   );

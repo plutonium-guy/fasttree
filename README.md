@@ -1,0 +1,219 @@
+# fasttree
+
+fasttree is a web page that builds a prediction model from a spreadsheet, with no coding and no
+machine-learning knowledge needed. You drop in a CSV file, say which column you want to predict and
+which columns may help, and press Train. The page then trains and tunes two well-known gradient
+boosting libraries, XGBoost and LightGBM, shows how well each one did, and lets you download the
+better model or use it straight away to fill in predictions for a new CSV file. It is meant for
+people who have tabular data and a question about it (a price, a yes/no outcome, a category), but
+no time or wish to write Python. Everything runs inside your browser tab: your data is never
+uploaded anywhere, and the page works from any static web host.
+
+## Using it
+
+Open the hosted page (or your own build, see below) in a current desktop browser.
+
+1. **Your data.** Choose or drag in a CSV file with column names in the first row. Excel, Numbers
+   and Google Sheets can all save one.
+2. **What to predict.** Pick the column the model should learn to fill in. The page guesses whether
+   it is a number (regression), one of two answers (binary classification) or one of several
+   categories (multiclass); you can change the guess.
+3. **Which columns to use.** Tick the columns that may help. Columns that look like IDs, dates or a
+   single repeated value start unticked. Each column is shown as a number or a category.
+4. **How long to search.** Quick (about 30 seconds), Balanced (about 2 minutes) or Thorough (about
+   10 minutes). Press **Train models**. You can keep using the page while it works, and **Stop**
+   ends the search early and still keeps the best models found so far.
+5. **Results.** One row per library with its validation score (RMSE for numbers, log loss for
+   classes, plus MAE and R², or accuracy and AUC), the number of settings tried, and a chart of the
+   columns that mattered most. The starred row is the better model. **Download model** saves a
+   `.fasttree.json` file; **Raw model for Python** saves the library's own model file. An
+   **Advanced** section lists the ranges searched and the settings chosen.
+6. **Predict on new data.** Drop a CSV with the same feature columns (order does not matter, extra
+   columns are ignored, the target column may be missing). You get the same file back with a
+   `prediction` column added, plus `probability` for yes/no targets or one `probability_<class>`
+   column per class. Instead of training first, you can load a `.fasttree.json` file saved earlier,
+   on any computer.
+
+A category value the model never saw in training is treated as missing, and the page says how
+many there were. A missing feature column is an error that names the column.
+
+## Real XGBoost and LightGBM
+
+The models are trained by the libraries' own C++ code, not by a re-implementation:
+
+- XGBoost **3.4.2** and LightGBM **4.7.0** are git submodules pinned to those release tags and are
+  never edited. They are compiled with Emscripten to WebAssembly (`-fwasm-exceptions -msimd128`,
+  single-threaded, no OpenMP) and linked, together with a thin C shim, into one module,
+  `fasttree.wasm`. The shim only maps its calls onto each library's public C API; all algorithm code
+  is upstream code. The page shows the versions the module reports.
+- Building XGBoost 3.4.2 with Emscripten needed two compiler flags on its own target, and no source
+  changes: a forced `#include <exception>` (`span.h` relies on a transitive include that
+  Emscripten's libc++ does not provide; fixed upstream after 3.4.2) and `-Wno-c++11-narrowing`
+  for a `uint64`→`size_t` brace-initialisation in `quantile.cc` that is lossless within WebAssembly's
+  memory limits. LightGBM compiled unchanged.
+
+What has been measured:
+
+- **Native vs WebAssembly parity** (`engine/test/parity.sh`). The same shim is built natively and
+  to WebAssembly, and 12 fixed cases are trained on both (regression, binary and 3-class, each with
+  and without a categorical column, for each library; 5,000 rows × 10 columns, 50 rounds). LightGBM
+  model files are byte-identical in all 6 cases and its predictions exactly equal. XGBoost
+  predictions agree to within 1.2 × 10⁻⁷ (the test's tolerance is 10⁻⁶). The native reference build
+  uses `-ffp-contract=off`, because WebAssembly has no fused multiply-add and native compilers fuse
+  by default; without it, regression results differed by up to about 4 × 10⁻⁶.
+- **Python check** (`npm run python-check`). Raw models exported by the WebAssembly build for
+  regression, binary and multiclass data with a categorical column load in the official Python
+  packages and reproduce the browser's predictions: maximum absolute difference between 0 and
+  7.5 × 10⁻⁹ across the 6 models (tolerance 10⁻⁶). PyPI has no `xgboost` 3.4.2 release, so the check
+  uses `xgboost==3.4.1`, the nearest, with `lightgbm==4.7.0`.
+- **Module size.** `fasttree.wasm` is 5,947,662 bytes (about 5.9 MB) raw, 954,560 bytes with
+  brotli (quality 11) and 1,458,400 bytes with gzip -9. Its JavaScript loader is 86 KB.
+
+## Limits
+
+- **One thread.** Training runs in a single Web Worker without threads (threads would need special
+  server headers). It is slower than the same library on a multi-core machine.
+- **Data size.** WebAssembly here has a 32-bit address space (at most 4 GB of memory). A few hundred
+  thousand rows is comfortable. Above 500,000 rows or 200 MB the page warns that training may be slow
+  or run out of memory, but does not refuse. If memory does run out, the page says so in plain words
+  and restarts its worker so it stays usable.
+- **No GPU**, no distributed training, no ranking objectives, no time-series handling, and no text
+  or date feature engineering.
+- **No CatBoost.** It was considered and dropped before a WebAssembly build was attempted; the
+  project uses the two libraries that were shown to compile from unmodified source.
+- **Browsers.** Current desktop Chrome, Edge, Firefox and Safari, with WebAssembly SIMD and
+  exception handling. One build serves all of them. Mobile browsers are not a target.
+
+## How tuning works
+
+- **Validation.** Under 2,000 rows: 5-fold cross-validation; otherwise one 80/20 hold-out split.
+  Splits are stratified for classification. Everything uses a fixed seed (42), so the same file
+  and choices give the same result.
+- **Search.** Each library's first trial uses its default settings, so even a short run gives a
+  sound model; that first trial may use at most a quarter of the budget. The next trials sample
+  settings at random; after 10 trials per library, a TPE sampler (as in Optuna) proposes settings
+  that look like the best 20% so far. The libraries take turns until each has 10 trials; after
+  that, 70% of trials go to the one that is ahead.
+- **Rounds.** The number of trees is not searched: up to 2,000 rounds with early stopping after
+  50 rounds without improvement. From the sixth trial on, a median pruner stops a trial that is
+  worse than the median of earlier trials at the same round.
+- **Searched ranges.** XGBoost (`tree_method=hist`): `eta`, `max_depth`, `min_child_weight`,
+  `subsample`, `colsample_bytree`, `lambda`, `alpha`, `gamma`. LightGBM: `learning_rate`,
+  `num_leaves`, `min_data_in_leaf`, `feature_fraction`, `bagging_fraction`, `lambda_l1`,
+  `lambda_l2`. The page's Advanced section lists the exact ranges.
+- **Final model.** After the budget, each library's best settings are refit on all rows with the
+  best round count found in validation ("Finishing"). The leaderboard shows validation scores.
+  Tuning optimises RMSE for numbers and log loss for classes.
+
+## The model files
+
+**`<target>-<engine>.fasttree.json`** is what the Predict step loads. It is one JSON file with
+`format: "fasttree-model"`, the engine name and version, the task, the target name, class labels,
+the feature columns in order with their types, the category-to-code mappings, the chosen settings,
+the validation scores, and the library's own model as a string.
+
+**Raw model for Python** is the library's native model on its own: `<target>.xgboost.json` (XGBoost
+JSON) or `<target>.lightgbm.txt` (LightGBM text). The note "What Python needs to know" beside the
+download lists what you must reproduce:
+
+- the feature columns, in order;
+- for each categorical column, the code of every category (codes start at 0);
+- missing values, and categories the model never saw, are passed as `NaN`;
+- for classification, the class labels in index order. Binary models output the probability of
+  class 1; multiclass models output one probability per class.
+
+XGBoost:
+
+```python
+import numpy as np
+import xgboost as xgb
+
+booster = xgb.Booster()
+booster.load_model("price.xgboost.json")
+
+# Columns in the order the note lists, here: size (numeric), rooms (numeric), city (categorical).
+# The city column holds the category codes from the note; NaN for missing or unseen values.
+X = np.array([[120.5, 3, 0], [80.0, 2, np.nan]], dtype=np.float64)
+dm = xgb.DMatrix(X, missing=np.nan, feature_types=["q", "q", "c"], enable_categorical=True)
+print(booster.predict(dm))
+```
+
+`feature_types` marks numeric columns `"q"` and categorical columns `"c"`; with
+`enable_categorical=True` XGBoost uses its categorical splits on the codes.
+
+LightGBM:
+
+```python
+import numpy as np
+import lightgbm as lgb
+
+booster = lgb.Booster(model_file="price.lightgbm.txt")
+
+# Same matrix as above: categorical columns hold the codes from the note, NaN for missing.
+X = np.array([[120.5, 3, 0], [80.0, 2, np.nan]], dtype=np.float64)
+print(booster.predict(X))
+```
+
+LightGBM's model file already records which columns are categorical, so a plain numeric matrix is
+enough.
+
+## Building from source
+
+Prerequisites: Emscripten 7.0.4 (for example from Homebrew), CMake 3.28 or newer, Ninja, Node 24,
+and a native C++ compiler for the parity test. The Python check also needs
+[uv](https://docs.astral.sh/uv/).
+
+```sh
+git submodule update --init --recursive   # XGBoost v3.4.2, LightGBM v4.7.0 and their submodules
+engine/build.sh wasm                      # builds fasttree.wasm into web/src/engine/gen/
+cd web
+npm ci
+npm run dev                               # development server
+npm run build                             # static site in web/dist/
+```
+
+`web/dist/` is a plain static site with relative URLs: copy it to any web host, at the root or under
+a sub-path. It needs no special headers. The test suite serves it under `/fasttree/`, as GitHub
+Pages would.
+
+## Tests
+
+| Command | What it checks |
+|---|---|
+| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction, worker protocol, page state. |
+| `engine/test/parity.sh` | Builds the engine natively and to WebAssembly and compares 12 training cases (see above). Ends with `parity ok: 12 cases`. |
+| `cd web && npm run python-check` | Exports raw models from the WebAssembly build and checks them in the Python `xgboost` and `lightgbm` packages. Creates `web/scripts/.venv` with uv. Ends with `python check ok: 6 models`. |
+| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |
+
+## Project layout
+
+```
+engine/
+  CMakeLists.txt      builds both libraries, the shim and the WebAssembly module
+  build.sh            engine/build.sh wasm | native
+  src/                the C shim (ft_api.h and its XGBoost and LightGBM halves)
+  test/               native vs WebAssembly parity test
+  third_party/        xgboost (v3.4.2) and lightgbm (v4.7.0) submodules
+web/
+  src/engine/         typed wrapper over the WebAssembly module (gen/ holds the build output)
+  src/data/           CSV parsing, column and task detection, encoding, splits
+  src/tuner/          seeded RNG, search spaces, TPE sampler, pruner, metrics, trials, scheduler
+  src/model/          .fasttree.json files and prediction
+  src/worker/         Web Worker and its message protocol (only the worker loads WebAssembly)
+  src/ui/             the page (Preact)
+  tests/              unit tests
+  e2e/                Playwright tests
+  scripts/            Python check
+  public/             files copied into the site as-is (third-party notices)
+docs/                 design document
+spike/                the throwaway feasibility spike (reference only)
+NOTICE                licences of all third-party code in the built site
+```
+
+## Licences
+
+The page ships compiled code from XGBoost (Apache License 2.0) and LightGBM (MIT License), the
+third-party code they bundle (dmlc-core, Eigen, fmt, fast_double_parser, nanoarrow), the Emscripten
+runtime, and the JavaScript libraries Preact and PapaParse (MIT). Their licence texts are in
+[`NOTICE`](NOTICE); the same file is published with the site as `THIRD_PARTY_NOTICES.txt` and linked
+from the page footer.
