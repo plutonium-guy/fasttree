@@ -1,4 +1,4 @@
-import { EngineError, type Booster, type Dataset, type Engine } from '../engine/types';
+import { EngineError, isMemoryError, type Booster, type Dataset, type Engine } from '../engine/types';
 import type { EngineName, Task } from '../types';
 import type { Encoded } from '../data/encode';
 import { makeSplits } from '../data/split';
@@ -39,6 +39,8 @@ interface EngineState {
   history: FinishedTrial[];
   started: number;
   best: TrialOutcome | null;
+  /** The first trial (default settings) failed with an engine error. */
+  firstFailed: boolean;
 }
 
 /** Tunes both engines within the time budget, then refits each one's best trial on all rows. Sorted best first. */
@@ -47,7 +49,9 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
   const start = opts.now();
   const deadline = start + budget;
   const folds = makeSplits(e.y, task, new Rng(opts.seed));
-  const states: EngineState[] = ENGINES.map((name, i) => ({ name, rng: new Rng(opts.seed + i), history: [], started: 0, best: null }));
+  const states: EngineState[] = ENGINES.map((name, i) => ({
+    name, rng: new Rng(opts.seed + i), history: [], started: 0, best: null, firstFailed: false,
+  }));
   const bestByEngine = () => {
     const out: Partial<Record<EngineName, number>> = {};
     for (const s of states) if (s.best) out[s.name] = s.best.value;
@@ -108,8 +112,12 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
           },
         });
       } catch (err) {
-        if (!(err instanceof EngineError)) throw err;
+        // A full heap is not a bad setting: the engine is unusable, so stop and let the worker restart.
+        if (!(err instanceof EngineError) || isMemoryError(err)) throw err;
         lastError = err.message;
+        if (first) s.firstFailed = true;
+        // Both libraries failed on their default settings and nothing has worked: more trials will not help.
+        if (states.every((x) => x.firstFailed && !x.best)) break;
         continue;
       }
       s.history.push({ params: out.params, value: out.value, curve: out.curve });

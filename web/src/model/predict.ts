@@ -9,9 +9,14 @@ export interface PredictionResult {
   rows: number;
   unseenCategories: number;
   unparsedNumbers: number;
+  /** Binary only: the class label whose chance the `probability` column gives (classLabels[1]). */
+  probabilityOf: string | null;
 }
 
-const fmt = (v: number): string => String(Number(v.toPrecision(6)));
+/** Regression predictions: 9 significant digits, so values like 1234567.89 survive. */
+export const formatValue = (v: number): string => String(Number(v.toPrecision(9)));
+/** Probabilities: 6 significant digits. */
+export const formatProbability = (v: number): string => String(Number(v.toPrecision(6)));
 
 function uniqueNames(existing: string[], wanted: string[]): string[] {
   const used = new Set(existing);
@@ -50,12 +55,12 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table): Prediction
   const cells: string[][] = [];
   if (s.task === 'regression') {
     added = ['prediction'];
-    for (let r = 0; r < enc.rows; r++) cells.push([fmt(raw[r]!)]);
+    for (let r = 0; r < enc.rows; r++) cells.push([formatValue(raw[r]!)]);
   } else if (s.task === 'binary') {
     added = ['prediction', 'probability'];
     for (let r = 0; r < enc.rows; r++) {
       const p = raw[r]!;
-      cells.push([(p >= 0.5 ? s.classLabels[1] : s.classLabels[0]) ?? '', fmt(p)]);
+      cells.push([(p >= 0.5 ? s.classLabels[1] : s.classLabels[0]) ?? '', formatProbability(p)]);
     }
   } else {
     added = ['prediction', ...s.classLabels.map((l) => `probability_${l}`)];
@@ -65,7 +70,7 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table): Prediction
       for (let k = 0; k < expected; k++) {
         const p = raw[r * expected + k]!;
         if (p > raw[r * expected + best]!) best = k;
-        row.push(fmt(p));
+        row.push(formatProbability(p));
       }
       cells.push([s.classLabels[best] ?? '', ...row]);
     }
@@ -76,5 +81,11 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table): Prediction
     data.push([...t.columns.map((c) => c[r] ?? ''), ...cells[r]!]);
   }
   const csv = Papa.unparse({ fields: [...t.headers, ...names], data }, { delimiter: ',', newline: '\n', header: true });
-  return { csv, rows: enc.rows, unseenCategories: enc.unseenCategories, unparsedNumbers: enc.unparsedNumbers };
+  return {
+    csv,
+    rows: enc.rows,
+    unseenCategories: enc.unseenCategories,
+    unparsedNumbers: enc.unparsedNumbers,
+    probabilityOf: s.task === 'binary' ? (s.classLabels[1] ?? null) : null,
+  };
 }

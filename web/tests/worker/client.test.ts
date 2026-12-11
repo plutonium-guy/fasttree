@@ -37,8 +37,8 @@ describe('WorkerClient', () => {
   it('sends requests and forwards responses', () => {
     const { workers, got, client } = setup();
     expect(workers).toHaveLength(1);
-    client.send({ type: 'cancel' });
-    expect(workers[0]!.sent).toEqual([{ type: 'cancel' }]);
+    client.send({ type: 'cancel', phase: 'tuning' });
+    expect(workers[0]!.sent).toEqual([{ type: 'cancel', phase: 'tuning' }]);
     workers[0]!.reply({ type: 'cancelled' });
     workers[0]!.reply({ type: 'error', message: 'bad CSV', fatal: false });
     expect(got).toEqual([{ type: 'cancelled' }, { type: 'error', message: 'bad CSV', fatal: false }]);
@@ -59,8 +59,8 @@ describe('WorkerClient', () => {
     old.crash('late');
     expect(got).toEqual([fatal]);
     expect(workers).toHaveLength(2);
-    client.send({ type: 'cancel' });
-    expect(workers[1]!.sent).toEqual([{ type: 'cancel' }]);
+    client.send({ type: 'cancel', phase: 'tuning' });
+    expect(workers[1]!.sent).toEqual([{ type: 'cancel', phase: 'tuning' }]);
     expect(old.sent).toEqual([]);
   });
 
@@ -78,13 +78,39 @@ describe('WorkerClient', () => {
     expect(got).toHaveLength(2);
   });
 
+  it('after 3 restarts without a response, gives up with one fatal error', () => {
+    const { workers, got, client } = setup();
+    for (let i = 0; i < 3; i++) workers[i]!.crash('script failed to load');
+    expect(workers).toHaveLength(4);
+    expect(got).toHaveLength(3);
+    workers[3]!.crash('script failed to load');
+    expect(workers).toHaveLength(4);
+    expect(workers[3]!.terminated).toBe(true);
+    expect(got).toHaveLength(4);
+    expect(got[3]).toEqual({ type: 'error', message: 'The page could not start its background worker. Reload the page.', fatal: true });
+    // Nothing more happens: no new worker, requests go nowhere.
+    workers[3]!.crash('again');
+    client.send({ type: 'cancel', phase: 'tuning' });
+    expect(workers).toHaveLength(4);
+    expect(got).toHaveLength(4);
+  });
+
+  it('a response in between resets the restart count', () => {
+    const { workers, got } = setup();
+    for (let i = 0; i < 3; i++) workers[i]!.crash('boom');
+    workers[3]!.reply({ type: 'cancelled' });
+    for (let i = 3; i < 6; i++) workers[i]!.crash('boom');
+    expect(workers).toHaveLength(7);
+    expect(got.filter((r) => r.type === 'error' && /could not start/.test(r.message))).toHaveLength(0);
+  });
+
   it('dispose terminates the worker and stops forwarding', () => {
     const { workers, got, client } = setup();
     client.dispose();
     expect(workers[0]!.terminated).toBe(true);
     workers[0]!.reply({ type: 'cancelled' });
     workers[0]!.crash('x');
-    client.send({ type: 'cancel' });
+    client.send({ type: 'cancel', phase: 'tuning' });
     expect(got).toEqual([]);
     expect(workers).toHaveLength(1);
     expect(workers[0]!.sent).toEqual([]);

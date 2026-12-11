@@ -14,7 +14,8 @@ export type Request =
   | { type: 'loadCsv'; file: File }
   | { type: 'detectTask'; target: string }
   | { type: 'train'; target: string; task: Task; features: FeatureChoice[]; effort: Effort }
-  | { type: 'cancel' }
+  /** `phase` is the training phase the page showed when Stop was pressed. */
+  | { type: 'cancel'; phase: 'tuning' | 'finishing' }
   | { type: 'loadModel'; text: string }
   | { type: 'predict'; modelIndex: number | 'loaded'; file: File };
 

@@ -4,6 +4,7 @@ import { DEFAULTS, engineParams } from '../../src/tuner/spaces';
 import type { Encoded } from '../../src/data/encode';
 import type { EngineName } from '../../src/types';
 import { FakeEngine, type FakeOptions } from './fakeEngine';
+import { EngineError } from '../../src/engine/types';
 
 const ROWS = 50; // < 2000 -> 5 folds
 const enc: Encoded = {
@@ -256,6 +257,45 @@ describe('tune', () => {
     expectAllFreed(fake);
   });
 
+  it('stops at once when the first trial of both engines failed', async () => {
+    const { error, fake, starts } = await run({ failCreate: () => true });
+    expect((error as Error).message).toMatch(/^No model could be trained\./);
+    expect((error as Error).message).toMatch(/create failed/);
+    expect(starts.map((p) => p.engine)).toEqual(['xgboost', 'lightgbm']);
+    expect(fake.time).toBeLessThan(1000);
+    expectAllFreed(fake);
+  });
+
+  it('keeps tuning when only one engine failed its first trial', async () => {
+    const { results, starts } = await run({ msPerUpdate: 10, failCreate: (engine, trial) => engine === 'xgboost' && trial === 1 });
+    expect(starts.length).toBeGreaterThan(2);
+    expect(results!.map((r) => r.engine).sort()).toEqual(['lightgbm', 'xgboost']);
+  });
+
+  it.each(['std::bad_alloc', 'WASM out of memory'])('a memory error (%s) inside a trial ends tuning with that error', async (msg) => {
+    const { error, fake, starts } = await run({
+      curve: (c) => {
+        if (c.engine === 'xgboost' && c.trial === 2 && c.round === 3) throw new EngineError(msg);
+        return 1 / c.round;
+      },
+    });
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as Error).message).toBe(msg);
+    expect(starts).toHaveLength(3);
+    expectAllFreed(fake);
+  });
+
+  it('a memory error from the first trial is not swallowed either', async () => {
+    const { error, starts } = await run({
+      curve: (c) => {
+        if (c.engine === 'xgboost' && c.trial === 1) throw new EngineError('std::bad_alloc');
+        return 1 / c.round;
+      },
+    });
+    expect((error as Error).message).toBe('std::bad_alloc');
+    expect(starts).toHaveLength(1);
+  });
+
   it('propagates unexpected errors and frees everything', async () => {
     const { error, fake } = await run({ curve: (c) => { if (c.trial === 2) throw new Error('bug'); return 1 / c.round; } });
     expect((error as Error).message).toBe('bug');
@@ -290,9 +330,11 @@ describe('tune', () => {
     })).rejects.toThrow(/^cancelled$/);
     expectAllFreed(f);
 
-    const g = new FakeEngine({ curve: () => NaN });
+    // XGBoost's first trial fails (5 folds x 1 round = 5 ms); the stop arrives before LightGBM's first trial.
+    // (When both first trials fail, tuning ends by itself: see 'stops at once when the first trial of both engines failed'.)
+    const g = new FakeEngine({ curve: (c) => (c.engine === 'xgboost' ? NaN : 1 / c.round) });
     await expect(tune(g, enc, 'regression', 0, {
-      effort: 'quick', seed: 42, now: g.now, cancelled: () => g.time >= 5_000, discard: () => false,
+      effort: 'quick', seed: 42, now: g.now, cancelled: () => g.time >= 5, discard: () => false,
       onProgress: () => {}, yieldToEvents: async () => {},
     })).rejects.toThrow(/^cancelled$/);
     expectAllFreed(g);

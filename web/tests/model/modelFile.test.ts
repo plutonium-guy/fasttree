@@ -72,6 +72,12 @@ describe('parseModelFile', () => {
     fails(edit((o) => { o.schema.features[1].name = 'age'; }), /age.*more than once|twice|duplicate/i);
     fails(edit((o) => { o.schema.features[0] = null; }), /feature/i);
   });
+  it('rejects a binary model without exactly two class labels', () => {
+    fails(edit((o) => { o.schema.task = 'binary'; o.schema.classLabels = ['yes']; }), /two class labels/i);
+    fails(edit((o) => { o.schema.task = 'binary'; o.schema.classLabels = ['a', 'b', 'c']; }), /two class labels/i);
+    expect(parseModelFile(edit((o) => { o.schema.task = 'binary'; o.schema.classLabels = ['no', 'yes']; })).schema.classLabels)
+      .toEqual(['no', 'yes']);
+  });
   it('accepts regression with empty class labels', () => {
     const m = buildModelFile(result, { ...schema, task: 'regression', classLabels: [] }, 't');
     expect(parseModelFile(JSON.stringify(m))).toEqual(m);
@@ -109,6 +115,11 @@ describe('rawModelDownload', () => {
     expect(n).toMatch(/NaN/);
     expect(n.indexOf('age')).toBeLessThan(n.indexOf('city'));
     expect(n).toMatch(/0.*a.*1.*b.*2.*c/s);
+  });
+  it('note says whose probability a binary model gives', () => {
+    const n = rawModelDownload({ ...make(), schema: { ...schema, task: 'binary', classLabels: ['no', 'yes'] } }).note;
+    expect(n).toContain('The "probability" column is the chance of "yes".');
+    expect(rawModelDownload(make()).note).not.toContain('"probability" column');
   });
   it('note has no class labels for regression', () => {
     const n = rawModelDownload({ ...make(), schema: { ...schema, task: 'regression', classLabels: [] } }).note;

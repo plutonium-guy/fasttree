@@ -2,7 +2,7 @@ import { CsvError, parseCsv, type Table } from '../data/csv';
 import { detectColumns, detectTask, sizeWarning } from '../data/detect';
 import { DataError, buildSchema, encodeTraining, type Schema } from '../data/encode';
 import { describeSplitError } from '../data/split';
-import { EngineError, type Engine } from '../engine/types';
+import { EngineError, isMemoryError, type Engine } from '../engine/types';
 import { ModelFileError, buildModelFile, parseModelFile, type ModelFile } from '../model/modelFile';
 import { predictTable } from '../model/predict';
 import { tune, type TuneProgress } from '../tuner/tune';
@@ -21,7 +21,6 @@ export type Post = (r: Response) => void;
 
 const SEED = 42;
 export const MEMORY_MESSAGE = "This data is too large for the browser's memory. Try fewer rows or columns.";
-const MEMORY_PATTERN = /out of memory|memory access out of bounds|Cannot enlarge memory/i;
 const NO_MODEL_PREFIX = 'No model could be trained.';
 
 /** A problem with the request itself (wrong order, unknown name): reported, not fatal. */
@@ -29,7 +28,7 @@ class RequestError extends Error {}
 
 class Cancelled extends Error {}
 
-/** Training run state. `phase` is the last reported progress phase; it picks which stop signal a cancel sets. */
+/** Training run state. `phase` is the last reported progress phase; a tuning-phase cancel only acts while it is 'tuning'. */
 interface Run { phase: TuneProgress['phase']; cancelled: boolean; discard: boolean; }
 
 function numClassOf(task: Task, schema: Schema): number {
@@ -53,9 +52,12 @@ export class Handlers {
 
   async handle(req: Request, post: Post): Promise<void> {
     if (req.type === 'cancel') {
-      if (this.run) {
-        if (this.run.phase === 'finishing') this.run.discard = true;
-        else this.run.cancelled = true;
+      // The UI says which phase it saw. A stop meant for the search that arrives once the worker
+      // is already finishing is ignored, so the run completes; only a stop during finishing discards.
+      const run = this.run;
+      if (run) {
+        if (req.phase === 'finishing') run.discard = true;
+        else if (run.phase === 'tuning') run.cancelled = true;
       }
       return;
     }
@@ -173,7 +175,7 @@ export class Handlers {
 
 function toErrorResponse(e: unknown, schema: Schema | null): Response {
   const message = e instanceof Error ? e.message : String(e);
-  if (e instanceof WebAssembly.RuntimeError || MEMORY_PATTERN.test(message)) {
+  if (isMemoryError(e)) {
     return { type: 'error', message: MEMORY_MESSAGE, fatal: true };
   }
   if (e instanceof DataError) {

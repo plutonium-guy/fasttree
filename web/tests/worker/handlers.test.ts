@@ -191,7 +191,7 @@ describe('Handlers: cancel', () => {
     const rs = await send(h, TRAIN, (r) => {
       if (!sent && r.type === 'progress' && r.progress.phase === 'tuning' && Object.keys(r.progress.bestByEngine).length > 0) {
         sent = true;
-        void h.handle({ type: 'cancel' }, () => {});
+        void h.handle({ type: 'cancel', phase: 'tuning' }, () => {});
       }
     });
     expect(sent).toBe(true);
@@ -204,7 +204,7 @@ describe('Handlers: cancel', () => {
     const h = make({ budgetMs: 120_000 });
     await loaded(h);
     const pending = send(h, TRAIN);
-    const cancelOut = await send(h, { type: 'cancel' });
+    const cancelOut = await send(h, { type: 'cancel', phase: 'tuning' });
     expect(cancelOut).toEqual([]);
     const rs = await pending;
     expect(last(rs)).toEqual({ type: 'cancelled' });
@@ -219,12 +219,28 @@ describe('Handlers: cancel', () => {
     const rs = await send(h, TRAIN, (r) => {
       if (!sent && r.type === 'progress' && r.progress.phase === 'finishing') {
         sent = true;
-        void h.handle({ type: 'cancel' }, () => {});
+        void h.handle({ type: 'cancel', phase: 'finishing' }, () => {});
       }
     });
     expect(sent).toBe(true);
     expect(last(rs)).toEqual({ type: 'cancelled' });
     expect(last(await send(h, TRAIN)).type).toBe('trained');
+  }, 60_000);
+
+  it('a stop meant for tuning that arrives while finishing is ignored, and the run completes', async () => {
+    const h = make({ budgetMs: 1500 });
+    await loaded(h);
+    let sent = false;
+    const rs = await send(h, TRAIN, (r) => {
+      if (!sent && r.type === 'progress' && r.progress.phase === 'finishing') {
+        sent = true;
+        void h.handle({ type: 'cancel', phase: 'tuning' }, () => {});
+      }
+    });
+    expect(sent).toBe(true);
+    const t = last(rs);
+    if (t.type !== 'trained') throw new Error(JSON.stringify(t));
+    expect(t.models).toHaveLength(2);
   }, 60_000);
 
   it('other requests during training get a non-fatal error', async () => {
@@ -236,7 +252,7 @@ describe('Handlers: cancel', () => {
       if (!sent && r.type === 'progress') {
         sent = true;
         void h.handle({ type: 'detectTask', target: 'label' }, (x) => during.push(x))
-          .then(() => h.handle({ type: 'cancel' }, () => {}));
+          .then(() => h.handle({ type: 'cancel', phase: 'tuning' }, () => {}));
       }
     });
     expect(expectError(during, false)).toBe('training is in progress');
@@ -245,7 +261,8 @@ describe('Handlers: cancel', () => {
 
   it('cancel with nothing running does nothing', async () => {
     const h = make();
-    expect(await send(h, { type: 'cancel' })).toEqual([]);
+    expect(await send(h, { type: 'cancel', phase: 'tuning' })).toEqual([]);
+    expect(await send(h, { type: 'cancel', phase: 'finishing' })).toEqual([]);
   });
 });
 
@@ -264,6 +281,7 @@ describe('Handlers: fatal errors', () => {
     ['Cannot enlarge memory arrays', () => new Error('Cannot enlarge memory arrays to size 1')],
     ['memory access out of bounds', () => new Error('memory access out of bounds')],
     ['WASM out of memory (EngineError)', async () => new (await import('../../src/engine/engine')).EngineError('WASM out of memory')],
+    ['std::bad_alloc (EngineError)', async () => new (await import('../../src/engine/engine')).EngineError('std::bad_alloc')],
   ])('%s is fatal and says the data is too large', async (_name, mk) => {
     const err = await mk();
     const h = make({ engine: throwingEngine(() => err) });

@@ -2,6 +2,19 @@ import type { EngineName } from '../types';
 
 export class EngineError extends Error {}
 
+const MEMORY_PATTERN = /out of memory|memory access out of bounds|Cannot enlarge memory|bad_alloc/i;
+
+/**
+ * True when the WASM heap is exhausted or broken: a trap, the module failing to grow its memory,
+ * the wrapper's failed malloc, or `std::bad_alloc` from either library. Such an engine must not be
+ * used again. Lives here (no WASM import) so both the tuner and the worker can use it.
+ */
+export function isMemoryError(e: unknown): boolean {
+  if (typeof WebAssembly !== 'undefined' && e instanceof WebAssembly.RuntimeError) return true;
+  const message = e instanceof Error ? e.message : String(e);
+  return MEMORY_PATTERN.test(message);
+}
+
 export interface Engine {
   version(engine: EngineName): string;
   createDataset(engine: EngineName, x: Float32Array, rows: number, cols: number,

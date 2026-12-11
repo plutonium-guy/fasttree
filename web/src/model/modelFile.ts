@@ -66,6 +66,7 @@ function parseSchema(v: unknown): Schema {
   const task = v.task as Task;
   if (!Array.isArray(v.classLabels) || !v.classLabels.every(isStr)) throw bad('the list of class labels is missing.');
   if (task !== 'regression' && v.classLabels.length === 0) throw bad('the list of class labels is empty.');
+  if (task === 'binary' && v.classLabels.length !== 2) throw bad('a two-answer model must have exactly two class labels.');
   if (!Array.isArray(v.features) || v.features.length === 0) throw bad('the list of feature columns is missing or empty.');
   const features = v.features.map(parseFeature);
   const seen = new Set<string>();
@@ -148,6 +149,10 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
   if (m.schema.task !== 'regression') {
     lines.push('', 'Class labels in index order:');
     m.schema.classLabels.forEach((c, i) => lines.push(`${i}: ${c}`));
+  }
+  if (m.schema.task === 'binary') {
+    const label = m.schema.classLabels[1] ?? '';
+    lines.push('', `The model outputs the probability of class 1, "${label}".`, `The "probability" column is the chance of "${label}".`);
   }
   return { filename, text: m.nativeModel, note: lines.join('\n') };
 }

@@ -7,7 +7,7 @@ import { loadEngine } from '../../src/engine/engine';
 import type { EngineHandle } from '../../src/engine/engine';
 import { buildModelFile } from '../../src/model/modelFile';
 import type { ModelFile } from '../../src/model/modelFile';
-import { predictTable } from '../../src/model/predict';
+import { formatProbability, formatValue, predictTable } from '../../src/model/predict';
 import { DEFAULTS, engineParams } from '../../src/tuner/spaces';
 import type { EngineName, Task } from '../../src/types';
 
@@ -95,6 +95,12 @@ describe.each(['xgboost', 'lightgbm'] as EngineName[])('predictTable regression/
     }
     expect(rows[1]![4]).toBe('yes');
     expect(rows[2]![4]).toBe('no');
+    expect(res.probabilityOf).toBe('yes');
+  });
+
+  it('only binary results name the class of the probability column', async () => {
+    expect(predictTable(engine, await trainModel(name, 'regression'), await parseCsv(NEW)).probabilityOf).toBeNull();
+    expect(predictTable(engine, await trainModel(name, 'multiclass'), await parseCsv(NEW)).probabilityOf).toBeNull();
   });
 
   it('reordered and extra columns give the same predictions', async () => {
@@ -164,5 +170,18 @@ describe('predictTable details', () => {
     const m = await trainModel('xgboost', 'regression');
     const bad: ModelFile = { ...m, schema: { ...m.schema, task: 'multiclass', classLabels: ['a', 'b', 'c'] } };
     expect(() => predictTable(engine, bad, { headers: ['a', 'b', 'city'], columns: [['1'], ['1'], ['Rome']], rows: 1 })).toThrowError(DataError);
+  });
+});
+
+describe('number formatting', () => {
+  it('writes regression values with 9 significant digits', () => {
+    expect(formatValue(1234567.89)).toBe('1234567.89');
+    expect(formatValue(123456789.4)).toBe('123456789');
+    expect(formatValue(0.1 + 0.2)).toBe('0.3');
+    expect(formatValue(-42)).toBe('-42');
+  });
+  it('writes probabilities with 6 significant digits', () => {
+    expect(formatProbability(0.123456789)).toBe('0.123457');
+    expect(formatProbability(1)).toBe('1');
   });
 });
