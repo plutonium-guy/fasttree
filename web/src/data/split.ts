@@ -1,0 +1,89 @@
+import type { Task } from '../types';
+import type { Rng } from '../tuner/rng';
+import { DataError } from './encode';
+
+export interface Fold { train: Int32Array; valid: Int32Array; }
+
+const HOLDOUT_MIN_ROWS = 2000;
+const FOLDS = 5;
+
+function rowsText(n: number): string {
+  return `${n} row${n === 1 ? '' : 's'}`;
+}
+
+function classError(subject: string, classIndex: number, rowCount: number, minRows: number): DataError {
+  return new DataError(
+    `${subject} has only ${rowsText(rowCount)}, but at least ${minRows} are needed to validate the model. ` +
+      'Remove this class or add more examples of it.',
+    { classIndex, rowCount, minRows },
+  );
+}
+
+function sorted(a: number[]): Int32Array {
+  const r = Int32Array.from(a);
+  r.sort();
+  return r;
+}
+
+function groups(y: Float32Array, task: Task): number[][] {
+  if (task === 'regression') return [Array.from({ length: y.length }, (_, i) => i)];
+  let k = 0;
+  for (const v of y) k = Math.max(k, Math.round(v) + 1);
+  const g: number[][] = Array.from({ length: k }, () => []);
+  for (let i = 0; i < y.length; i++) g[Math.round(y[i]!)]!.push(i);
+  return g;
+}
+
+function shuffled(a: number[], rng: Rng): number[] {
+  const t = Int32Array.from(a);
+  rng.shuffle(t);
+  return Array.from(t);
+}
+
+export function makeSplits(y: Float32Array, task: Task, rng: Rng): Fold[] {
+  const n = y.length;
+  const holdout = n >= HOLDOUT_MIN_ROWS;
+  const need = holdout ? 2 : FOLDS;
+  const g = groups(y, task);
+  if (task !== 'regression') {
+    g.forEach((rows, c) => {
+      if (rows.length < need) throw classError(`Class ${c}`, c, rows.length, need);
+    });
+  }
+  const shuffledGroups = g.map((rows) => shuffled(rows, rng));
+
+  const validSets: number[][] = holdout ? [[]] : Array.from({ length: FOLDS }, () => []);
+  if (holdout) {
+    if (task === 'regression') {
+      validSets[0] = shuffledGroups[0]!.slice(0, Math.round(0.2 * n));
+    } else {
+      for (const rows of shuffledGroups) {
+        const k = Math.min(rows.length - 1, Math.max(1, Math.round(0.2 * rows.length)));
+        validSets[0]!.push(...rows.slice(0, k));
+      }
+    }
+  } else {
+    // Round-robin across classes with a running offset keeps fold sizes balanced.
+    let offset = 0;
+    for (const rows of shuffledGroups) {
+      rows.forEach((r, i) => validSets[(offset + i) % FOLDS]!.push(r));
+      offset = (offset + rows.length) % FOLDS;
+    }
+  }
+
+  return validSets.map((v) => {
+    const isValid = new Uint8Array(n);
+    for (const i of v) isValid[i] = 1;
+    const train: number[] = [];
+    for (let i = 0; i < n; i++) if (!isValid[i]) train.push(i);
+    return { train: Int32Array.from(train), valid: sorted(v) };
+  });
+}
+
+/** Rewrites a per-class split error so it names the class by its label text. */
+export function describeSplitError(e: DataError, classLabels: string[]): string {
+  if (e.classIndex === undefined || e.rowCount === undefined || e.minRows === undefined) return e.message;
+  const label = classLabels[e.classIndex];
+  if (label === undefined) return e.message;
+  return classError(`The class "${label}"`, e.classIndex, e.rowCount, e.minRows).message;
+}

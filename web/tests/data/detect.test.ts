@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Table } from '../../src/data/csv';
-import { detectColumns, detectTask, isMissing, parseNumber, sizeWarning } from '../../src/data/detect';
+import { classLabelsOf, detectColumns, detectTask, isMissing, parseNumber, sizeWarning } from '../../src/data/detect';
 
 const N = 1000;
 const col = (cells: string[]): Table => ({ headers: ['c'], columns: [cells], rows: cells.length });
@@ -126,5 +126,14 @@ describe('sizeWarning', () => {
     expect(sizeWarning(500_001, 0)).not.toBeNull();
     expect(sizeWarning(10, 200 * 1024 * 1024 + 1)).not.toBeNull();
     expect(sizeWarning(500_000, 1)).toBeNull();
+  });
+});
+
+describe('classLabelsOf', () => {
+  it('sorts distinct text labels', () => {
+    expect(classLabelsOf([' b', 'a', 'b', '', 'NA', 'a'])).toEqual({ labels: ['a', 'b'], numeric: false });
+  });
+  it('merges numerically equal cells, first-seen text, numeric order', () => {
+    expect(classLabelsOf(['10', '2', '1.0', '1', '2.0'])).toEqual({ labels: ['1.0', '2', '10'], numeric: true });
   });
 });

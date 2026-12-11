@@ -1,4 +1,6 @@
 import type { Table } from './csv';
+import type { Task } from '../types';
+export type { Task } from '../types';
 
 export type ColumnKind = 'numeric' | 'categorical' | 'skip';
 export interface ColumnInfo {
@@ -79,10 +81,27 @@ export function detectColumns(t: Table): ColumnInfo[] {
   });
 }
 
-export type Task = 'regression' | 'binary' | 'multiclass';
 export type TaskDetection =
   | { ok: true; task: Task; alternatives: Task[]; classLabels: string[] }
   | { ok: false; error: string };
+
+/**
+ * Class labels for a target column. Numeric targets (>=95% of non-missing cells
+ * parse as numbers): first-seen trimmed text per distinct value, ordered numerically.
+ * Otherwise: sorted distinct trimmed non-missing text.
+ */
+export function classLabelsOf(targetCells: string[]): { labels: string[]; numeric: boolean } {
+  const present: string[] = [];
+  for (const cell of targetCells) if (!isMissing(cell)) present.push(cell.trim());
+  const { numeric, texts } = profileNumeric(present);
+  if (present.length > 0 && numeric >= 0.95 * present.length) {
+    const labels = [...texts.entries()]
+      .sort((x, y) => x[0] - y[0] || (x[1] < y[1] ? -1 : 1))
+      .map(([, t]) => t);
+    return { labels, numeric: true };
+  }
+  return { labels: [...new Set(present)].sort(), numeric: false };
+}
 
 export function detectTask(targetCells: string[]): TaskDetection {
   const present: string[] = [];
@@ -99,9 +118,7 @@ export function detectTask(targetCells: string[]): TaskDetection {
       return { ok: false, error: 'The target column has only one distinct numeric value, so there is nothing to predict.' };
     }
     if (whole && texts.size <= 10) {
-      const classLabels = [...texts.entries()]
-        .sort((x, y) => x[0] - y[0] || (x[1] < y[1] ? -1 : 1))
-        .map(([, t]) => t);
+      const classLabels = classLabelsOf(targetCells).labels;
       return {
         ok: true,
         task: texts.size === 2 ? 'binary' : 'multiclass',
