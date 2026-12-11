@@ -19,10 +19,14 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    it is a number (regression), one of two answers (binary classification) or one of several
    categories (multiclass); you can change the guess.
 3. **Which columns to use.** Tick the columns that may help. Columns that look like IDs, dates or a
-   single repeated value start unticked. Each column is shown as a number or a category.
+   single repeated value start unticked. Each column is used as a number or a category; the page
+   guesses which, and you can change it (a column can only be a number if its cells read as
+   numbers). Numbers may be written like `1234.5`, `1,234.5`, `$1,200`, `-€5` or `45%` (read as
+   45); use a dot for decimals.
 4. **How long to search.** Quick (about 30 seconds), Balanced (about 2 minutes) or Thorough (about
-   10 minutes). Press **Train models**. You can keep using the page while it works, and **Stop**
-   ends the search early and still keeps the best models found so far.
+   10 minutes). Press **Train models**. This runs in the background; the page stays responsive
+   and you can stop at any time. **Stop** ends the search early and still keeps the best models
+   found so far.
 5. **Results.** One row per library with its validation score (RMSE for numbers, log loss for
    classes, plus MAE and R², or accuracy and AUC), the number of settings tried, and a chart of the
    columns that mattered most. The starred row is the better model. **Download model** saves a
@@ -31,8 +35,9 @@ Open the hosted page (or your own build, see below) in a current desktop browser
 6. **Predict on new data.** Drop a CSV with the same feature columns (order does not matter, extra
    columns are ignored, the target column may be missing). You get the same file back with a
    `prediction` column added, plus `probability` for yes/no targets or one `probability_<class>`
-   column per class. Instead of training first, you can load a `.fasttree.json` file saved earlier,
-   on any computer.
+   column per class. For a yes/no target the page says whose chance it is, as in
+   `The "probability" column is the chance of "yes".` Instead of training first, you can load a
+   `.fasttree.json` file saved earlier, on any computer.
 
 A category value the model never saw in training is treated as missing, and the page says how
 many there were. A missing feature column is an error that names the column.
@@ -77,6 +82,8 @@ What has been measured:
   thousand rows is comfortable. Above 500,000 rows or 200 MB the page warns that training may be slow
   or run out of memory, but does not refuse. If memory does run out, the page says so in plain words
   and restarts its worker so it stays usable.
+- **Number formats.** A decimal comma (`3,5`) is not read as a number: use a dot for decimals.
+  Thousands separators must be commas in groups of three (`1,234,567`).
 - **No GPU**, no distributed training, no ranking objectives, no time-series handling, and no text
   or date feature engineering.
 - **No CatBoost.** It was considered and dropped before a WebAssembly build was attempted; the
@@ -87,8 +94,9 @@ What has been measured:
 ## How tuning works
 
 - **Validation.** Under 2,000 rows: 5-fold cross-validation; otherwise one 80/20 hold-out split.
-  Splits are stratified for classification. Everything uses a fixed seed (42), so the same file
-  and choices give the same result.
+  Splits are stratified for classification. The splits and the samplers are seeded (42), but
+  because the search is limited by time, the number of settings tried, and so the final model, can
+  differ between runs and between machines.
 - **Search.** Each library's first trial uses its default settings, so even a short run gives a
   sound model; that first trial may use at most a quarter of the budget. The next trials sample
   settings at random; after 10 trials per library, a TPE sampler (as in Optuna) proposes settings
@@ -120,7 +128,8 @@ download lists what you must reproduce:
 - for each categorical column, the code of every category (codes start at 0);
 - missing values, and categories the model never saw, are passed as `NaN`;
 - for classification, the class labels in index order. Binary models output the probability of
-  class 1; multiclass models output one probability per class.
+  class 1, the second label; the note names it, as in `The "probability" column is the chance of
+  "yes".` Multiclass models output one probability per class.
 
 XGBoost:
 
