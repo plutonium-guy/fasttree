@@ -13,3 +13,5 @@ dist/
 # engine build output
 engine/build-*/
 web/src/engine/gen/
+web/scripts/out/
+web/scripts/.venv/
