@@ -39,6 +39,14 @@ test('a history is forecast ahead, checked on its latest part, and the saved mod
   await expect(byId(page, 'backtest-note')).toContainText('smaller');
   await expect(byId(page, 'try-one')).toHaveCount(0);
 
+  // A tree wider than the page opens with its first question in view.
+  await openTab(page, 'details');
+  const inView = await page.locator('.tree-scroll').evaluate((box) => {
+    const b = box.getBoundingClientRect();
+    const t = box.querySelector('.tree-node')!.getBoundingClientRect();
+    return t.left >= b.left - 1 && t.right <= b.right + 1;
+  });
+  expect(inView).toBe(true);
   await openTab(page, 'predict');
   await byId(page, 'forecast-button').click();
   await expect(byId(page, 'forecast-status')).toContainText('Forecast 7 values', { timeout: 30_000 });

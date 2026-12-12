@@ -82,7 +82,7 @@ export function TreeView({ state }: { state: AppState }) {
     const b = box.getBoundingClientRect();
     const t = top.getBoundingClientRect();
     box.scrollLeft += t.left + t.width / 2 - (b.left + b.width / 2);
-  }, [trees, at, from]);
+  }, [trees, at, from, state.tab]); // a hidden tab has no width to measure
   if (!m || !schema || trees.length === 0) return null;
 
   const i = Math.min(at, trees.length - 1);
