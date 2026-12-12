@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { Response } from '../worker/protocol';
 import { WorkerClient } from '../worker/client';
 import { Results } from './Leaderboard';
-import { PredictStep, SavedModel } from './PredictStep';
-import { Setup } from './Setup';
+import { PredictStep } from './PredictStep';
+import { DataPanel, GraphsPanel, ModelPanel } from './Setup';
+import { Sidebar } from './Sidebar';
 import { loadSession, saveSession } from './session';
-import { initialState, reduce, sessionToSave, type AppState, type UiEvent } from './state';
+import { canTrain, initialState, reduce, sessionToSave, type AppState, type UiEvent } from './state';
 import { TrainingPanel } from './TrainingPanel';
-import { DataBar, Start } from './UploadStep';
+import { Start } from './UploadStep';
 
 export type Dispatch = (e: UiEvent) => void;
 
@@ -75,7 +76,7 @@ export function App() {
     return () => clearTimeout(timer);
     // Saved again when any kept part changes; the object itself is new on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settled, toSave?.source, toSave?.current, toSave?.filter, toSave?.target, toSave?.task, toSave?.checked, toSave?.kinds, toSave?.effort, toSave?.models, state.csv, toSave?.also, toSave?.balance, toSave?.forecast, toSave?.rules]);
+  }, [settled, toSave?.source, toSave?.current, toSave?.filter, toSave?.target, toSave?.task, toSave?.checked, toSave?.kinds, toSave?.effort, toSave?.models, state.csv, toSave?.also, toSave?.balance, toSave?.forecast, toSave?.rules, toSave?.testBy]);
 
   // After a model is trained the choices are put away; this brings them back to train again.
   const [revising, setRevising] = useState(false);
@@ -92,11 +93,22 @@ export function App() {
   const hasModel = hasResults || (state.useLoaded && state.loadedModel !== null);
   const showSetup = state.csv !== null && !training && (!hasResults || revising);
 
+  // Ctrl or Cmd with Enter trains, wherever the person is on the page.
+  useEffect(() => {
+    if (!showSetup) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.repeat || !canTrain(current.current)) return;
+      e.preventDefault();
+      dispatch({ type: 'trainPressed' });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showSetup, dispatch]);
+
   return (
+    <div class="shell">
+    <Sidebar state={state} dispatch={dispatch} kept={kept} choosing={showSetup} />
     <main class="page">
-      <header class="page-header">
-        <p class="brand">fasttree</p>
-      </header>
 
       {state.error !== null && (
         <div class="banner banner-error" role="alert" data-testid="error-banner">
@@ -107,18 +119,23 @@ export function App() {
         </div>
       )}
 
-      {state.csv === null ? <Start state={state} dispatch={dispatch} /> : <DataBar state={state} dispatch={dispatch} kept={kept} />}
+      {state.csv === null && <Start state={state} dispatch={dispatch} />}
       {training && <TrainingPanel state={state} dispatch={dispatch} />}
+      {training && <DataPanel state={state} dispatch={dispatch} />}
       {state.notice !== null && !training && (
         <p class="banner banner-info" role="status">
           {state.notice}
         </p>
       )}
       {hasResults && !training && <Results state={state} dispatch={dispatch} onRevise={() => setRevising(true)} />}
-      {showSetup && <Setup state={state} dispatch={dispatch} />}
+      {showSetup && (
+        <div class="workspace">
+          <DataPanel state={state} dispatch={dispatch} />
+          <ModelPanel state={state} dispatch={dispatch} />
+          <GraphsPanel state={state} dispatch={dispatch} />
+        </div>
+      )}
       {hasModel && !training && <PredictStep state={state} dispatch={dispatch} />}
-      <SavedModel state={state} dispatch={dispatch} />
-
       <footer class="page-footer">
         <p>
           Models are trained by the real XGBoost and LightGBM libraries, compiled to run inside this browser tab. Rows
@@ -129,5 +146,6 @@ export function App() {
         </p>
       </footer>
     </main>
+    </div>
   );
 }

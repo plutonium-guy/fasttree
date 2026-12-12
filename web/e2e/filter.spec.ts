@@ -6,7 +6,7 @@ test('the example data loads, and clicking a column name chooses what to predict
   await page.goto('./');
   await byId(page, 'sample-button').click();
   await expect(page.getByText('500 rows, 6 columns')).toBeVisible();
-  await expect(byId(page, 'preview').locator('tbody tr')).toHaveCount(6);
+  await expect(byId(page, 'preview').locator('tbody tr')).toHaveCount(100);
   await byId(page, 'preview').getByRole('button', { name: 'price' }).click();
   await expect(byId(page, 'target-select')).toHaveValue('price');
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
@@ -65,7 +65,7 @@ test('filtering keeps the matching rows, survives a change of mind, and the kept
   await expect(byId(page, 'filter-applied')).toContainText('city is oslo and size is more than 100');
   await expect(byId(page, 'target-select')).toHaveValue('price');
   await expect(byId(page, 'effort-quick')).toBeChecked();
-  for (const cell of await byId(page, 'preview').locator('tbody tr td:nth-child(4)').allTextContents()) expect(cell).toBe('Oslo');
+  for (const cell of await byId(page, 'preview').locator('tbody tr td:nth-child(5)').allTextContents()) expect(cell).toBe('Oslo');
 
   // Changing your mind brings every row back …
   await byId(page, 'filter-remove').click();

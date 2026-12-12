@@ -21,7 +21,7 @@ import type { Task } from '../types';
 import type { Example, Request, Response } from './protocol';
 
 /** Rows sent to the page so the person can see their data. */
-const PREVIEW_ROWS = 6;
+const PREVIEW_ROWS = 100;
 
 export interface HandlerDeps {
   loadEngine(): Promise<Engine>;

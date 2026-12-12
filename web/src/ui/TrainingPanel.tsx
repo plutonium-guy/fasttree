@@ -5,11 +5,12 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
   const p = progressView(state);
   const t = state.training;
   if (!p || !t) return null;
-  const details: string[] = [];
-  if (p.trial > 0) details.push(`Attempt ${p.trial.toLocaleString('en-US')}`);
-  if (p.engine) details.push(`trying ${p.engine}`);
-  if (p.best !== null) details.push(`best ${p.metric} so far ${p.best}`);
-  if (t.workers > 1) details.push(`using ${t.workers} processor cores`);
+  const figures = [
+    { label: `Best ${p.metric} so far`, value: p.best === null ? '–' : String(p.best) },
+    { label: 'Settings tried', value: p.trial.toLocaleString('en-US') },
+    { label: 'Trying now', value: p.engine ?? '–' },
+    { label: 'Processor cores', value: String(Math.max(1, t.workers)) },
+  ];
 
   let headline: string;
   if (t.stoppedIn !== null) headline = 'Stopping…';
@@ -21,8 +22,16 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
   const discards = t.phase === 'finishing' || t.stoppedIn === 'tuning';
 
   return (
-    <section class="card" aria-labelledby="step-training">
-      <h2 id="step-training">Training your model</h2>
+    <section class="card panel" aria-labelledby="step-training">
+      <header class="panel-head">
+        <h2 id="step-training">Training your model</h2>
+        <div class="head-actions">
+          <button type="button" data-testid="stop-button" disabled={!canStop(state)} onClick={() => dispatch({ type: 'stopPressed' })}>
+            {discards ? 'Cancel and keep nothing' : 'Finish now with the best so far'}
+          </button>
+        </div>
+      </header>
+      <div class="panel-body">
       <p class="training-headline" aria-live="polite">
         {headline}
       </p>
@@ -37,12 +46,16 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
         />
         <span class="progress-label">{p.label}</span>
       </div>
-      <p class="hint">{details.length > 0 ? details.join(', ') + '.' : 'Starting…'}</p>
-      <div class="actions">
-        <button type="button" data-testid="stop-button" disabled={!canStop(state)} onClick={() => dispatch({ type: 'stopPressed' })}>
-          {discards ? 'Cancel and keep nothing' : 'Finish now with the best so far'}
-        </button>
-      </div>
+      <dl class="tiles">
+        {figures.map((f) => (
+          <div class="tile" key={f.label}>
+            <dt>{f.label}</dt>
+            <dd>
+              <span class="tile-value">{f.value}</span>
+            </dd>
+          </div>
+        ))}
+      </dl>
       {t.stoppedIn === 'tuning' && (
         <p class="hint">The best settings found so far are being used to build the final model.</p>
       )}
@@ -57,6 +70,7 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
           You can keep using this tab; nothing is sent anywhere.
         </p>
       </details>
+      </div>
     </section>
   );
 }

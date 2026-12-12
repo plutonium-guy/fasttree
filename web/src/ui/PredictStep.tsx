@@ -1,5 +1,8 @@
 import type { ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import Papa from 'papaparse';
+import { useMemo, useState } from 'preact/hooks';
+import { Grid, type GridColumn } from './Grid';
+import { Icon } from './icons';
 import type { Dispatch } from './App';
 import { DATA_ACCEPT, chooseFile } from './open';
 import { PSI_LARGE, PSI_SOME } from '../data/drift';
@@ -16,6 +19,34 @@ import { IN_FILE, WhereContext } from './where';
 import { Groups } from './Groups';
 import { activeSchema, canPredict, canUseTrainedModel, formatNumber, leaderboard, plainNumber, resultsAreStale, type AppState } from './state';
 import { DropZone, FilePicker } from './UploadStep';
+
+/** Rows of the answer shown on the page; the download holds them all. */
+const ANSWERS_SHOWN = 100;
+
+/** The answers as a table, the model's own columns marked, with the file to take away. */
+function Answers({ p }: { p: PredictionResult }) {
+  const { columns, rows } = useMemo(() => {
+    const [headers = [], ...rows] = Papa.parse<string[]>(p.csv, { preview: ANSWERS_SHOWN + 1, skipEmptyLines: true }).data;
+    const added = new Set(p.added ?? (p.forecast ? headers.filter((h) => h.startsWith(p.forecast!.target)) : []));
+    const columns = headers.map((name, j): GridColumn => ({
+      name,
+      marked: added.has(name),
+      numeric: rows.some((r) => (r[j] ?? '') !== '') && rows.every((r) => (r[j] ?? '') === '' || Number.isFinite(Number(r[j]))),
+    }));
+    return { columns, rows };
+  }, [p]);
+  return (
+    <div class="answers">
+      <div class="answers-bar">
+        <span class="chip">{p.rows > rows.length ? `first ${rows.length}` : 'every row'}</span>
+      <button type="button" class="primary" data-testid="download-predictions" onClick={() => downloadText(p.forecast ? 'forecast.csv' : 'predictions.csv', p.csv, 'text/csv')}>
+        <Icon name="down" /> {p.forecast ? 'Download the forecast' : 'Download the predictions'}
+      </button>
+      </div>
+      <Grid columns={columns} rows={rows} testId="answers-grid" label="The model’s answers" />
+    </div>
+  );
+}
 
 /** The predicted file held the true answers too: how the model did on it. */
 function FileCheck({ state, dispatch, checked, schema }: { state: AppState; dispatch: Dispatch; checked: NonNullable<PredictionResult['checked']>; schema: Schema }) {
@@ -92,8 +123,11 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
   const onScreen = spec !== undefined && !state.useLoaded && state.csv !== null;
 
   return (
-    <section class="card" aria-labelledby="step-predict">
-      <h2 id="step-predict">Use the model</h2>
+    <section class="card panel" aria-labelledby="step-predict">
+      <header class="panel-head">
+        <h2 id="step-predict">Use the model</h2>
+      </header>
+      <div class="panel-body">
       {spec && schema ? (
         <>
           <h3>Forecast the next {ahead}</h3>
@@ -151,6 +185,7 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                   {p.forecast.seriesCount > 1 ? ` for ${p.forecast.seriesCount} series` : ''}: the next {p.forecast.ahead}.
                 </p>
                 <NextChart view={p.forecast} />
+                <Answers p={p} />
                 {(p.forecast.gaps > 0 || p.forecast.short > 0 || p.forecast.dropped > 0 || p.forecast.blind > 0 || p.forecast.filled > 0) && (
                   <p class="warning" data-testid="forecast-warning">
                     {p.forecast.dropped > 0 && `${p.forecast.dropped.toLocaleString('en-US')} ${p.forecast.dropped === 1 ? 'row' : 'rows'} of the history had no readable date or value and ${p.forecast.dropped === 1 ? 'was' : 'were'} left out. `}
@@ -167,9 +202,12 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                 </p>
               </>
             ) : (
-              <p class="status">
-                Predicted {p.rows.toLocaleString('en-US')} {p.rows === 1 ? 'row' : 'rows'}.
-              </p>
+              <>
+                <p class="status">
+                  Predicted {p.rows.toLocaleString('en-US')} {p.rows === 1 ? 'row' : 'rows'}.
+                </p>
+                <Answers p={p} />
+              </>
             )}
             {p.probabilityOf !== null && (
               <p class="hint" data-testid="probability-of">
@@ -236,11 +274,9 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
               </p>
             )}
             {p.checked && schema && <FileCheck state={state} dispatch={dispatch} checked={p.checked} schema={schema} />}
-            <button type="button" class="primary" data-testid="download-predictions" onClick={() => downloadText(p.forecast ? 'forecast.csv' : 'predictions.csv', p.csv, 'text/csv')}>
-              {p.forecast ? 'Download the forecast' : 'Download the predictions'}
-            </button>
           </div>
         )}
+      </div>
       </div>
     </section>
   );

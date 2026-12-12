@@ -45,6 +45,11 @@ export interface StepModel {
   bands?: Record<string, [number, number]>;
   /** A mix of two libraries: the share of the main one at this look-ahead (0..1). Absent: the file's own share. */
   weight?: number;
+  /**
+   * The part of the change the model expects that is kept (0..1), as suited dates the model had not
+   * learned from: 0 repeats the last known value. Absent: all of it.
+   */
+  keep?: number;
 }
 
 /** Kept in the model: everything needed to build the same columns from a later history. */

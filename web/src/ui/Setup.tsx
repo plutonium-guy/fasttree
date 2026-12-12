@@ -1,3 +1,6 @@
+import { useMemo } from 'preact/hooks';
+import { Grid, type GridColumn } from './Grid';
+import { Icon } from './icons';
 import { HOLIDAY_COUNTRIES } from '../data/holidays';
 import { HowDecided } from './HowDecided';
 import type { Effort } from '../tuner/tune';
@@ -14,6 +17,9 @@ const TASK_LABELS: Record<Task, string> = {
   multiclass: 'one of several categories',
   multilabel: 'several labels at once',
 };
+
+/** The shortcut for training, as this computer writes it. */
+const RUN_KEYS = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘↵' : 'Ctrl ↵';
 
 const EFFORTS: { value: Effort; label: string; time: string }[] = [
   { value: 'quick', label: 'Quick', time: 'about 30 seconds' },
@@ -48,56 +54,95 @@ function understood(s: AppState): string | null {
 /** The first rows of the data. Clicking a column's name chooses it as the one to predict. */
 function Preview({ state, dispatch, locked }: { state: AppState; dispatch: Dispatch; locked: boolean }) {
   const csv = state.csv;
+  const { target, checked, kinds } = state;
+  // A hundred rows of many columns: drawn again only when something in them changes.
+  return useMemo(() => {
+    if (!csv) return null;
+    const used = new Set(featureChoices(state).map((f) => f.name));
+    const also = new Set(alsoChosen(state));
+    const info = new Map(csv.columns.map((c) => [c.name, c]));
+    const columns = csv.headers.map((name): GridColumn => {
+      const c = info.get(name);
+      const marked = name === target || also.has(name);
+      const isDate = csv.reading.dates[name] !== undefined;
+      const kind = c ? featureKind(state, c) : null;
+      const learns = used.has(name) || (isDate && csv.columns.some((x) => x.derivedFrom === name && used.has(x.name)));
+      return {
+        name,
+        type: marked ? 'predict this' : isDate ? 'date' : kind === 'numeric' ? 'number' : 'category',
+        numeric: !isDate && kind === 'numeric',
+        marked,
+        faint: target !== null && !marked && !learns,
+      };
+    });
+    return (
+      <Grid
+        columns={columns}
+        rows={csv.preview}
+        testId="preview"
+        label="The first rows of your data"
+        heading={(c) => (
+          <button
+            type="button"
+            class="column-pick"
+            aria-pressed={c.name === target}
+            disabled={locked}
+            title={`Predict ${c.name}`}
+            onClick={() => dispatch({ type: 'targetChosen', target: c.name })}
+          >
+            {c.name}
+          </button>
+        )}
+      />
+    );
+    // `state` is read only through the parts listed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [csv, target, checked, kinds, state.also, state.task, locked, dispatch]);
+}
+
+const isLocked = (s: AppState): boolean => s.training !== null || s.busy !== null;
+
+/** The data itself, and which of its rows are used. */
+export function DataPanel({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
+  const csv = state.csv;
   if (!csv) return null;
-  const used = new Set(featureChoices(state).map((f) => f.name));
-  const cls = (h: string) => (h === state.target ? 'is-target' : used.has(h) || state.target === null ? '' : 'is-unused');
+  const all = csv.rows <= csv.preview.length;
   return (
-    <div class="preview-wrap">
-      <div class="preview-scroll" tabIndex={0} role="group" aria-label="The first rows of your data">
-        <table class="preview" data-testid="preview">
-          <thead>
-            <tr>
-              {csv.headers.map((h) => (
-                <th key={h} scope="col" class={cls(h)}>
-                  <button
-                    type="button"
-                    class="column-pick"
-                    aria-pressed={h === state.target}
-                    disabled={locked}
-                    title={`Predict ${h}`}
-                    onClick={() => dispatch({ type: 'targetChosen', target: h })}
-                  >
-                    {h}
-                  </button>
-                  {h === state.target && <span class="target-mark">predict this</span>}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {csv.preview.map((row, i) => (
-              <tr key={i}>
-                {csv.headers.map((h, j) => (
-                  <td key={h} class={cls(h)}>
-                    {row[j] ?? ''}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <p class="hint preview-caption">
-        {csv.rows > csv.preview.length ? `Showing the first ${csv.preview.length}.` : 'Showing every row.'}
-      </p>
-    </div>
+    <section class="card panel data-panel" aria-labelledby="panel-data">
+      <header class="panel-head">
+        <h2 id="panel-data">Data</h2>
+        <span class="chip">{all ? 'every row' : `first ${csv.preview.length}`}</span>
+        {state.training === null && <span class="hint panel-tip">Click a column’s name to predict it.</span>}
+      </header>
+      {state.training === null && (
+        <FilterPanel key={state.source ? `${state.source.name}:${state.source.size}:${state.source.lastModified}` : 'none'} state={state} dispatch={dispatch} />
+      )}
+      <Preview state={state} dispatch={dispatch} locked={isLocked(state)} />
+    </section>
   );
 }
 
-export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
+export function GraphsPanel({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
+  return (
+    <details class="card panel graphs-panel" open>
+      <summary class="panel-head" data-testid="charts-toggle">
+        Graphs of your data
+      </summary>
+      <div class="panel-body">
+        <DataCharts state={state} dispatch={dispatch} />
+      </div>
+    </details>
+  );
+}
+
+/** What to predict and how, with the button that starts it always in view. */
+export function ModelPanel({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
   const csv = state.csv;
   if (!csv) return null;
-  const locked = state.training !== null || state.busy !== null;
+  const locked = isLocked(state);
+  // A forecast uses the other columns as they were earlier, so they cannot give the answer away,
+  // unless their future values are said to be known.
+  const warnings = state.warnings.filter((w) => w.kind !== 'leak' || forecastChoice(state) === null || (state.forecast.known ?? []).includes(w.column ?? ''));
   const options = taskOptions(state);
   const featureCount = featureChoices(state).length;
   const otherCount = csv.columns.filter((c) => c.name !== state.target).length;
@@ -108,11 +153,14 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
   const classes = state.task !== null && state.task !== 'regression';
 
   return (
-    <section class="card" aria-labelledby="step-columns">
-      <h2 id="step-columns">Which column should it predict?</h2>
-      <p class="hint">Click a column name in your data, or choose it from the list.</p>
-
-      <Preview state={state} dispatch={dispatch} locked={locked} />
+    <section class="card panel model-panel" aria-labelledby="step-columns">
+      <header class="panel-head">
+        <h2 id="step-columns">Model</h2>
+        <button type="button" class="primary run" data-testid="train-button" disabled={!canTrain(state)} onClick={() => dispatch({ type: 'trainPressed' })}>
+          <Icon name="play" /> Train <kbd aria-hidden="true">{RUN_KEYS}</kbd>
+        </button>
+      </header>
+      <div class="panel-body">
 
       <div class="field-row">
         <label for="target-select">Predict</label>
@@ -134,6 +182,10 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
         </select>
       </div>
 
+      <p class="hint train-hint" data-testid="train-hint">
+        {canTrain(state) ? `Training takes ${effort.time}. You can finish early.` : trainHint(state, featureCount)}
+      </p>
+
       <div aria-live="polite">
         {state.target !== null && state.detecting > 0 && <p class="status">Looking at “{state.target}”…</p>}
         {d && !d.ok && state.detecting === 0 && <p class="warning">{d.error}</p>}
@@ -143,11 +195,11 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
           </p>
         )}
       </div>
-      {state.warnings.length > 0 && state.detecting === 0 && (
+      {warnings.length > 0 && state.detecting === 0 && (
         <div class="data-warnings" data-testid="data-warnings">
           <h3>Worth a look before training</h3>
           <ul>
-            {state.warnings.map((w) => (
+            {warnings.map((w) => (
               <li key={`${w.kind}:${w.column ?? ''}`} data-kind={w.kind}>
                 {w.text}{' '}
                 {w.column !== undefined &&
@@ -372,24 +424,6 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
         </details>
       )}
 
-      <div class="actions train-actions">
-        <button type="button" class="primary big" data-testid="train-button" disabled={!canTrain(state)} onClick={() => dispatch({ type: 'trainPressed' })}>
-          Train the model
-        </button>
-        <span class="hint" data-testid="train-hint">
-          {canTrain(state) ? `Takes ${effort.time}. You can finish early.` : trainHint(state, featureCount)}
-        </span>
-      </div>
-
-      <details class="fold" open>
-        <summary data-testid="charts-toggle">Graphs of your data</summary>
-        <div class="fold-body">
-          <DataCharts state={state} dispatch={dispatch} />
-        </div>
-      </details>
-
-      <FilterPanel key={state.source ? `${state.source.name}:${state.source.size}:${state.source.lastModified}` : 'none'} state={state} dispatch={dispatch} />
-
       <details class="fold">
         <summary data-testid="options-toggle">
           Choose the columns it learns from, and how long it searches
@@ -542,6 +576,7 @@ export function Setup({ state, dispatch }: { state: AppState; dispatch: Dispatch
           </fieldset>
         </div>
       </details>
+      </div>
     </section>
   );
 }

@@ -123,7 +123,7 @@ export function DataCharts({ state, dispatch }: { state: AppState; dispatch: Dis
   const csv = state.csv;
   const idle = state.busy === null && state.training === null && state.detecting === 0;
   const wanted = state.look.column ?? state.target;
-  const column = (wanted !== null && csv?.columns.some((c) => c.name === wanted) ? wanted : csv?.headers[0]) ?? null;
+  const column = (wanted !== null && csv?.columns.some((c) => c.name === wanted) ? wanted : (csv?.columns.find((c) => c.kind !== 'skip')?.name ?? csv?.headers[0])) ?? null;
   // Ask again whenever what is shown could have changed: the column, what is predicted, or the rows.
   useEffect(() => {
     if (idle && column !== null && csv) dispatch({ type: 'lookAt', column });

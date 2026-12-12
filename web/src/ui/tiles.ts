@@ -31,7 +31,7 @@ export function tilesOf(s: AppState): Tile[] {
     if (check.naiveMae > 0) {
       const gain = 1 - check.mae / check.naiveMae;
       out.push({
-        key: 'gain', label: 'Against repeating the past', value: `${pct(Math.abs(gain), 0)} ${gain >= 0 ? 'smaller' : 'larger'}`,
+        key: 'gain', label: 'Against repeating the past', value: Math.abs(gain) < 0.005 ? 'the same' : `${pct(Math.abs(gain), 0)} ${gain >= 0 ? 'smaller' : 'larger'}`,
         note: `misses; repeating the earlier value is off by ${plainNumber(check.naiveMae)}`,
       });
     }

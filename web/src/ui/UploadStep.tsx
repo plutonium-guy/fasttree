@@ -2,6 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import type { Dispatch } from './App';
 import { DATA_ACCEPT, chooseFile } from './open';
+import { Icon } from './icons';
 import { sampleFile } from './sample';
 import { rowsLabel, type AppState } from './state';
 
@@ -163,16 +164,16 @@ export function DataBar({ state, dispatch, kept }: { state: AppState; dispatch: 
         testId="csv-input"
         disabled={disabled}
         onFile={(file) => void chooseFile(dispatch, file, 'data')}
-        class="button small"
+        class="button small open-file"
       >
-        Use another file
+        <Icon name="plus" /> Open another file
       </FilePicker>
       <button type="button" class="small" data-testid="start-over" disabled={disabled} onClick={() => dispatch({ type: 'startOver' })}>
         Start over
       </button>
       {kept && (
         <p class="hint data-bar-note" data-testid="kept-note">
-          Kept in this browser, so closing or reloading the page does not lose it. “Start over” forgets it.
+          Kept in this browser until you start over.
         </p>
       )}
       {csv.warning && <p class="warning">{csv.warning}</p>}

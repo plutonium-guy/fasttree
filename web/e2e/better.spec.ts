@@ -99,7 +99,7 @@ test('Excel and Parquet files open, and a date is used through its parts', async
   await byId(page, 'csv-input').setInputFiles(workbook());
   await expect(page.getByText('90 rows')).toBeVisible();
   const preview = byId(page, 'preview');
-  await expect(preview.locator('thead th')).toHaveCount(4);
+  await expect(preview.locator('thead th[scope=col]')).toHaveCount(4);
   await expect(preview.locator('tbody tr').first()).toContainText('2024-01-01');
   await expect(preview.locator('tbody tr').first()).toContainText('Oslo');
   await byId(page, 'target-select').selectOption('price');

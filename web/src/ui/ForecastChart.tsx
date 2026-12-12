@@ -84,7 +84,8 @@ function ends(when: string[]): { at: number; text: string }[] {
 export function BacktestChart({ check, target }: { check: Extract<HoldoutCheck, { kind: 'backtest' }>; target: string }) {
   const better = check.naiveMae > 0 ? 1 - check.mae / check.naiveMae : 0;
   return (
-    <div class="check" data-testid="check-chart">
+    <div class="check backtest" data-testid="check-chart">
+      <div class="backtest-picture">
       <Lines
         testid="backtest-chart"
         n={check.when.length}
@@ -102,9 +103,12 @@ export function BacktestChart({ check, target }: { check: Extract<HoldoutCheck, 
         {better > 0.02
           ? `the model’s misses are ${Math.round(better * 100)}% smaller.`
           : 'the model does no better than that, so its forecasts add little here.'}{' '}
-{check.periods !== undefined
-          ? ` These ${(check.rows ?? 0).toLocaleString('en-US')} rows played no part in choosing the settings.`
-          : ` The settings were chosen on this same part${check.rows !== undefined ? ` (${check.rows.toLocaleString('en-US')} rows)` : ''}, so on truly new dates expect somewhat larger misses.`}
+        {check.keep !== undefined && (check.keep === 0
+          ? 'On earlier dates nothing the model saw beat the last known value, so the forecast repeats that value; its range is the useful part. '
+          : `On earlier dates it did best with ${Math.round(check.keep * 100)}% of the change it expects, so the forecast uses that much. `)}
+        {check.periods !== undefined
+          ? `These ${(check.rows ?? 0).toLocaleString('en-US')} rows played no part in choosing the settings.`
+          : `The settings were chosen on this same part${check.rows !== undefined ? ` (${check.rows.toLocaleString('en-US')} rows)` : ''}, so on truly new dates expect somewhat larger misses.`}
         {(check.filled ?? 0) > 0 && ` ${check.filled!.toLocaleString('en-US')} missing ${check.filled === 1 ? 'date was' : 'dates were'} ${check.zero ? 'counted as 0' : `filled with the value before ${check.filled === 1 ? 'it' : 'them'}`}.`}
         {(check.gaps ?? 0) > 0 && (
           <>
@@ -114,6 +118,8 @@ export function BacktestChart({ check, target }: { check: Extract<HoldoutCheck, 
           </>
         )}
       </p>
+      </div>
+      <div class="backtest-tables">
       {check.periods && check.periods.length > 1 && (
         <>
           <h4>Period by period</h4>
@@ -171,6 +177,7 @@ export function BacktestChart({ check, target }: { check: Extract<HoldoutCheck, 
           </p>
         </>
       )}
+      </div>
     </div>
   );
 }

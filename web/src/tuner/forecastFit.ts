@@ -82,6 +82,30 @@ interface Fitted { text: string; importance: number[]; change: Float64Array; /**
 /** One look-ahead: its held-back rows (the same for both libraries). */
 interface StepData { horizon: number; moments: Moment[]; truth: Float32Array; periods: { from: number; to: number }[]; validTruth: Float32Array }
 
+/** A smaller gain than this from holding the model back, or from listening to it at all, is noise. */
+const KEEP_GAIN = 0.01;
+
+/**
+ * How much of the change a model expects to act on, in tenths: the part that came closest on dates
+ * it had not learned from. Prices and other wandering series are often best left where they are,
+ * and a model's full swings would then only add to the miss.
+ */
+export function keepShare(truth: ArrayLike<number>, change: ArrayLike<number>): number {
+  const miss = (part: number): number => {
+    let sum = 0;
+    for (let i = 0; i < truth.length; i++) sum += Math.abs(truth[i]! - part * change[i]!);
+    return sum;
+  };
+  const full = miss(1);
+  let best = { part: 1, miss: full };
+  for (let tenth = 1; tenth <= 9; tenth++) {
+    const m = miss(tenth / 10);
+    if (m < best.miss) best = { part: tenth / 10, miss: m };
+  }
+  if (best.miss > full * (1 - KEEP_GAIN)) best = { part: 1, miss: full };
+  return best.miss > miss(0) * (1 - KEEP_GAIN) ? 0 : best.part;
+}
+
 const range = (m: number[]): [number, number] => [quantile(m, 0.1), quantile(m, 0.9)];
 
 function describe(step: StepData, change: Float64Array, history: History): { model: StepModel; mae: number; naive: number } {
@@ -114,8 +138,9 @@ function describe(step: StepData, change: Float64Array, history: History): { mod
   return { model, mae: off / n, naive: naive / n };
 }
 
-function checkOf(steps: StepData[], changes: Float64Array[], c: ForecastContext): { check: Extract<HoldoutCheck, { kind: 'backtest' }>; models: StepModel[] } {
+function checkOf(steps: StepData[], expected: Float64Array[], keeps: number[], c: ForecastContext): { check: Extract<HoldoutCheck, { kind: 'backtest' }>; models: StepModel[] } {
   const { history } = c;
+  const changes = expected.map((x, i) => (keeps[i] === 1 ? x : x.map((v) => v * keeps[i]!)));
   const described = steps.map((s, i) => describe(s, changes[i]!, history));
   const last = steps[steps.length - 1]!;
   const change = changes[changes.length - 1]!;
@@ -144,7 +169,7 @@ function checkOf(steps: StepData[], changes: Float64Array[], c: ForecastContext)
   });
   const whole = described[described.length - 1]!;
   return {
-    models: described.map((d) => d.model),
+    models: described.map((d, i) => (keeps[i] === 1 ? d.model : { ...d.model, keep: keeps[i]! })),
     check: {
       kind: 'backtest',
       series: history.series.length > 1 ? (history.series[shown]?.key ?? null) : null,
@@ -158,6 +183,7 @@ function checkOf(steps: StepData[], changes: Float64Array[], c: ForecastContext)
       gaps: history.gaps,
       filled: history.filled,
       ...(history.spec.fill === 'zero' ? { zero: true } : {}),
+      ...(keeps[keeps.length - 1] !== 1 ? { keep: keeps[keeps.length - 1]! } : {}),
       periods,
       steps: steps.map((s, i) => ({ ahead: s.horizon, rows: s.moments.length, mae: described[i]!.mae, naiveMae: described[i]!.naive })),
     },
@@ -206,8 +232,9 @@ export async function finishForecast(engine: Engine, results: EngineResult[], c:
     }
   }
 
-  const candidateOf = (r: EngineResult, changes: Float64Array[], texts: string[], importance: number[], tuning: number, shares?: number[]): Candidate => {
-    const { check, models } = checkOf(steps, changes, c);
+  const keepOf = (valid: (Float64Array | null)[]): number[] => valid.map((v, i) => (v && v.length >= BAND_ROWS ? keepShare(steps[i]!.validTruth, v) : 1));
+  const candidateOf = (r: EngineResult, changes: Float64Array[], valid: (Float64Array | null)[], texts: string[], importance: number[], tuning: number, shares?: number[]): Candidate => {
+    const { check, models } = checkOf(steps, changes, keepOf(valid), c);
     return {
       result: { ...r, modelText: JSON.stringify(texts), importance, scores: { tuning, mae: check.mae }, check },
       schema: { ...c.schema, forecast: { ...history.spec, steps: shares ? models.map((m, i) => ({ ...m, weight: shares[i]! })) : models } },
@@ -216,7 +243,7 @@ export async function finishForecast(engine: Engine, results: EngineResult[], c:
   };
   const out: Candidate[] = results.map((r, ri) => {
     const mine = fitted[ri]!;
-    return candidateOf(r, mine.map((f) => f.change), mine.map((f) => f.text), mine[mine.length - 1]!.importance, r.scores.tuning);
+    return candidateOf(r, mine.map((f) => f.change), mine.map((f) => f.valid), mine.map((f) => f.text), mine[mine.length - 1]!.importance, r.scores.tuning);
   });
 
   // A mix of the two libraries' forecasts, in the share that did best for each look-ahead on the
@@ -238,7 +265,7 @@ export async function finishForecast(engine: Engine, results: EngineResult[], c:
       const ia = fa[fa.length - 1]!.importance;
       const ib = fb[fb.length - 1]!.importance;
       const importance = ia.map((v, i) => (last * v) / total(ia) + ((1 - last) * (ib[i] ?? 0)) / total(ib));
-      const blend = candidateOf({ ...a, trials: a.trials + b.trials }, mixed, fa.map((f) => f.text), importance, picked[picked.length - 1]!.value, shares);
+      const blend = candidateOf({ ...a, trials: a.trials + b.trials }, mixed, fa.map((f, i) => f.valid!.map((v, k) => shares[i]! * v + (1 - shares[i]!) * fb[i]!.valid![k]!)), fa.map((f) => f.text), importance, picked[picked.length - 1]!.value, shares);
       // The share shown for the whole is the average over the look-aheads; each one keeps its own.
       const mean = shares.reduce((x, y) => x + y, 0) / shares.length;
       blend.blend = { engine: b.engine, engineVersion: b.version, nativeModel: JSON.stringify(fb.map((f) => f.text)), params: b.params, rounds: b.rounds, weight: Math.min(0.99, Math.max(0.01, Number(mean.toFixed(2)))) };

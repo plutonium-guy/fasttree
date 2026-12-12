@@ -71,6 +71,23 @@ function profileNumeric(present: string[]): NumericProfile {
 /** Share of non-missing cells that must read as numbers for a column to count as numeric. */
 const NUMERIC_SHARE = 0.95;
 
+/** Fewer rows than this say too little to call a column a row number. */
+const COUNTER_ROWS = 20;
+const ID_NAME = /(^|[\s_-])(id|index|uuid|row)$|^unnamed: 0$/i;
+const CAMEL_ID = /[a-z]I[dD]$/;
+
+/**
+ * Whole numbers that only tell rows apart: counted up from 0 or 1 in file order, or a different
+ * one on every row under a name such as "Id". In a file sorted by the answer such a number gives
+ * the answer away, and on new rows it means nothing.
+ */
+function isRowNumber(name: string, present: string[], whole: boolean, distinct: number, missing: number): boolean {
+  if (!whole || missing > 0 || present.length < COUNTER_ROWS || distinct !== present.length) return false;
+  if (ID_NAME.test(name.trim()) || CAMEL_ID.test(name.trim())) return true;
+  const first = parseNumber(present[0]!);
+  return (first === 0 || first === 1) && present.every((s, i) => parseNumber(s) === first + i);
+}
+
 export function detectColumns(t: Table): ColumnInfo[] {
   return t.headers.map((name, c) => {
     const cells = t.columns[c] ?? [];
@@ -99,6 +116,7 @@ export function detectColumns(t: Table): ColumnInfo[] {
     const { whole, texts } = profile;
     if (canBeNumber) {
       if (whole && texts.size <= 10) return mk('categorical', 'whole numbers with few distinct values are treated as categories');
+      if (isRowNumber(name, present, whole, texts.size, missing)) return mk('skip', 'looks like a row number or ID: it tells rows apart but means nothing on new ones');
       return mk('numeric', 'numbers');
     }
 

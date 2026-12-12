@@ -169,8 +169,9 @@ function parseForecast(v: unknown, task: Task): ForecastSpec {
     steps = v.steps.map((x): StepModel => {
       if (!isObj(x) || !whole(x.horizon) || x.horizon < 1 || (x.band !== undefined && !pairOk(x.band))) throw wrong();
       if (x.weight !== undefined && (!isNum(x.weight) || x.weight < 0 || x.weight > 1)) throw wrong();
+      if (x.keep !== undefined && (!isNum(x.keep) || x.keep < 0 || x.keep > 1)) throw wrong();
       const own = bandsOf(x.bands);
-      return { horizon: x.horizon, ...(x.band !== undefined ? { band: [x.band[0], x.band[1]] } : {}), ...(own ? { bands: own } : {}), ...(x.weight !== undefined ? { weight: x.weight } : {}) };
+      return { horizon: x.horizon, ...(x.band !== undefined ? { band: [x.band[0], x.band[1]] } : {}), ...(own ? { bands: own } : {}), ...(x.weight !== undefined ? { weight: x.weight } : {}), ...(x.keep !== undefined ? { keep: x.keep } : {}) };
     });
     // Nearest first, and the last one reaches as far as the model says it looks.
     if (steps.some((x, i) => i > 0 && x.horizon <= steps![i - 1]!.horizon) || steps[steps.length - 1]!.horizon !== v.horizon) throw wrong();
@@ -368,6 +369,9 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
       '', `This file is a JSON list of ${stepped.length} models as text, one per look-ahead, in this order: ${stepped.map((x) => x.horizon).join(', ')} steps.`,
       'Each is built as described above with its own look-ahead in place of the longest. A step in between uses the next one up.',
     );
+    if (f?.steps?.some((x) => x.keep !== undefined)) {
+      lines.push(`fasttree multiplies each model's output by this before adding it to the earlier value, as suited dates it had not learned from: ${f.steps.map((x) => x.keep ?? 1).join(', ')}.`);
+    }
   }
   const cal = m.schema.calibration;
   if (cal) {

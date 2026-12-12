@@ -69,7 +69,9 @@ export type HoldoutCheck =
       /** The held-back part cut into consecutive periods, each forecast by a model that had learned only from the dates before it. */
       periods?: { from: string; to: string; rows: number; mae: number; naiveMae: number }[];
       /** How far off it is per number of steps ahead, for the look-aheads that have a model of their own. */
-      steps?: { ahead: number; rows: number; mae: number; naiveMae: number }[] };
+      steps?: { ahead: number; rows: number; mae: number; naiveMae: number }[];
+      /** The part of the model's expected change that is kept at the longest look-ahead (0..1), when not all of it. */
+      keep?: number };
 
 /** Rows in tenths by the chance the model gave, highest first. */
 export interface Scorecard {

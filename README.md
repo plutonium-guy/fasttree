@@ -68,14 +68,14 @@ Open the hosted page (or your own build, see below) in a current desktop browser
    **Graphs of your data** shows any column you pick: how its values are spread, and how they go
    with the column you are predicting (a dot per row, or the average or share per group).
 
-   Two things are folded away below the button until you want them:
+   Two things are folded away until you want them:
    - **Use only some of the rows.** Build a filter from conditions such as `city is Lyon` and
      `price is more than 100000`, joined by "all" or "any", or write the condition in SQL. The
      page shows how many rows the filter keeps before you use it, and your other choices are kept.
      The filter runs in [DuckDB](https://duckdb.org), which is fetched (about 8 MB compressed) only
      when you open the filter, and like everything else runs inside the tab.
-   - **Choose the columns it learns from, and how long it searches.** Columns that look like IDs
-     or a single repeated value start unticked. A date column (`2024-03-09`, `09/03/2024`,
+   - **Choose the columns it learns from, and how long it searches.** Columns that look like IDs,
+     that only count the rows, or that hold a single repeated value start unticked. A date column (`2024-03-09`, `09/03/2024`,
      `09.03.2024`) is used through four number columns made from it: year, month, day and
      weekday. For answers that are categories, **Pay more attention to rare answers** weights
      rows so that every answer counts the same in total: the model misses fewer rare ones, at the
@@ -85,6 +85,10 @@ Open the hosted page (or your own build, see below) in a current desktop browser
      `45%` (read as 45). A column written with decimal commas (`3,5`, `1.234,5`, as in files that
      separate cells with `;`) is recognised and read correctly. The search takes Quick (about 30 seconds),
      Balanced (about 2 minutes) or Thorough (about 10 minutes).
+   The page is laid out as a workbench: steps, columns and trained models at the left, the first
+   100 rows in a grid in the middle, and the model's settings at the right with **Train** always
+   in view (also Ctrl or Cmd with Enter). It is dark; the sun button switches to a light look.
+
 4. **Your model is ready.** One sentence says how good the model is on rows it had not seen: how
    far off its guess was on average for a number, or how often it was right for a category. A
    strip of figures follows (how often right, what it finds, false alarms, AUC, KS, how many rows
@@ -244,7 +248,7 @@ What has been measured:
 - **No GPU**, no distributed training, no ranking objectives, and no text feature engineering.
 - **No CatBoost.** It was considered and dropped before a WebAssembly build was attempted; the
   project uses the two libraries that were shown to compile from unmodified source.
-- **Browsers.** Current desktop Chrome, Edge, Firefox and Safari, with WebAssembly SIMD and
+- **Browsers.** Built for and tested in current desktop Chrome. Edge, Firefox and Safari should work but are no longer tested. They need WebAssembly SIMD and
   exception handling. One build serves all of them. Mobile browsers are not a target.
 
 ## How tuning works
@@ -262,6 +266,9 @@ What has been measured:
   20% choose the settings. The search runs for the longest look-ahead; each shorter one takes the
   better of those settings and the library's defaults. The check walks through the held-back
   part in up to 3 periods, refitting before each on the dates before it.
+  Those same 20% also decide how much of the change the model expects is kept, in tenths, for each
+  look-ahead. On a wandering series such as a price that can be none of it: the forecast then
+  repeats the last known value with its usual range, and the page says so.
 - **Rows set aside.** With 200 rows or more, 20% (stratified for classification) are set aside
   before the search and used once: every number, chart and table in the results comes from
   them. The search never sees them; the final models are then refit on all rows.
@@ -380,7 +387,7 @@ most runs take a couple of minutes).
 | `cd web && npm run test:highmem` | Opt-in (about 14 s and 2.5 GB of memory, skipped by `npm test`): the engine wrapper with the heap filled past 2 GB. |
 | `engine/test/parity.sh` | Builds the engine natively and to WebAssembly and compares 12 training cases (see above). Ends with `parity ok: 12 cases`. |
 | `cd web && npm run python-check` | Exports raw models from the WebAssembly build and checks them in the Python `xgboost` and `lightgbm` packages. Creates `web/scripts/.venv` with uv. Ends with `python check ok: 6 models`. |
-| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chromium, Firefox and WebKit against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), graphs, a row typed by hand, the "why" column, a reload that keeps the session, Excel and Parquet files, decimal commas, the give-away warning, working offline, several labels in one column and several yes/no columns, weighting rare answers, the cut-off slider, the grid of true against given answers, a forecast with its check on held-back history and a saved forecasting model used on a newer file, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium firefox webkit` once first. |
+| `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chrome (Chromium) against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), graphs, a row typed by hand, the "why" column, a reload that keeps the session, Excel and Parquet files, decimal commas, the give-away warning, working offline, several labels in one column and several yes/no columns, weighting rare answers, the cut-off slider, the grid of true against given answers, a forecast with its check on held-back history and a saved forecasting model used on a newer file, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium` once first. |
 
 ## Project layout
 

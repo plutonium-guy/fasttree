@@ -5,6 +5,7 @@ import type { Dispatch } from './App';
 import { CheckChart, hasDeeper } from './CheckChart';
 import { downloadText } from './download';
 import { Groups } from './Groups';
+import { Icon } from './icons';
 import { buildReport } from './report';
 import { tilesOf } from './tiles';
 import { checkedOnSentence, formatNumber, knownEngineLabel, leaderboard, qualitySentence, resultLabel, resultsAreStale, tooGood, topImportance, type AppState } from './state';
@@ -16,7 +17,8 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
   const bestRow = rows[0];
   const bestModel = state.models[0];
   if (!best || !bestRow) return null;
-  const importance = topImportance(best, 6);
+  // A forecast that only repeats the last value paid attention to nothing.
+  const importance = best.check?.kind === 'backtest' && best.check.keep === 0 ? [] : topImportance(best, 6);
   const quality = qualitySentence(state);
   // A mix counts the attempts of both libraries already.
   const attempts = state.results.filter((r) => !r.blend).reduce((n, r) => n + r.trials, 0);
@@ -26,10 +28,30 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
   const tiles = tilesOf(state);
 
   return (
-    <section class="card dashboard" aria-labelledby="step-results">
-      <div class="dash-head">
+    <section class="card panel dashboard" aria-labelledby="step-results">
+      <header class="panel-head">
+        <h2 id="step-results">Your model is ready</h2>
+          <div class="head-actions">
+            {bestModel && (
+              <button
+                type="button"
+                data-testid="download-best"
+                title="Save the model to a file. It can be loaded here later, on any computer, to predict without training again."
+                onClick={() => downloadText(modelFileName(bestModel), JSON.stringify(bestModel), 'application/json')}
+              >
+                <Icon name="down" /> Save the model
+              </button>
+            )}
+            <button type="button" data-testid="report-button" onClick={() => downloadText(`${state.models[0]?.schema.target.replace(/[^A-Za-z0-9_-]/g, '_') || 'model'}-report.html`, buildReport(state), 'text/html')}>
+              <Icon name="down" /> Report
+            </button>
+            <button type="button" data-testid="revise-button" onClick={onRevise}>
+              Change and train again
+            </button>
+          </div>
+      </header>
+      <div class="panel-body">
         <div class="dash-title">
-          <h2 id="step-results">Your model is ready</h2>
           {quality && (
             <p class="quality" data-testid="quality">
               {quality}
@@ -40,27 +62,6 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
             {checked && <> <span data-testid="checked-on">{checked}</span></>}
           </p>
         </div>
-        <div class="dash-actions">
-          <div class="actions">
-            {bestModel && (
-              <button
-                type="button"
-                data-testid="download-best"
-                onClick={() => downloadText(modelFileName(bestModel), JSON.stringify(bestModel), 'application/json')}
-              >
-                Save the model to a file
-              </button>
-            )}
-            <button type="button" data-testid="report-button" onClick={() => downloadText(`${state.models[0]?.schema.target.replace(/[^A-Za-z0-9_-]/g, '_') || 'model'}-report.html`, buildReport(state), 'text/html')}>
-              Download a report
-            </button>
-            <button type="button" data-testid="revise-button" onClick={onRevise}>
-              Change something and train again
-            </button>
-          </div>
-          <p class="hint">A saved model can be loaded here later, on any computer, to predict without training again.</p>
-        </div>
-      </div>
       {tiles.length > 0 && (
         <dl class="tiles" data-testid="tiles">
           {tiles.map((t) => (
@@ -163,7 +164,7 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
         </div>
       </div>
 
-      <details class="fold" data-testid="details">
+      <details class="fold" id="model-details" data-testid="details">
         <summary data-testid="details-toggle">Scores, every model and the settings used</summary>
         <div class="fold-body">
           <p class="hint">
@@ -227,6 +228,7 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
           <Settings state={state} />
         </div>
       </details>
+      </div>
     </section>
   );
 }

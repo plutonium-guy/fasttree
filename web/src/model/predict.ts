@@ -25,6 +25,8 @@ export interface PredictionResult {
   forecast?: ForecastView;
   /** How far the file's columns lie from the rows the model learned from, where that can be told. */
   drift?: Drift;
+  /** The columns of `csv` that the model filled in. */
+  added?: string[];
   /** The file held the true answers too: how the model did on its rows. `columns`: the file's own columns, for comparing groups. */
   checked?: { target: string; rows: number; scores: Omit<Scores, 'tuning'>; check: HoldoutCheck; columns: string[] };
 }
@@ -278,6 +280,7 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { rea
   const csv = Papa.unparse({ fields: [...headers, ...names], data }, { delimiter: ',', newline: '\n', header: true });
   return {
     csv,
+    added: names,
     rows: enc.rows,
     unseenCategories: enc.unseenCategories,
     unparsedNumbers: enc.unparsedNumbers,
@@ -334,7 +337,8 @@ export function forecastNext(engine: Engine, m: ModelFile, t: Table): Prediction
     if (out.length !== table.rows || out.some((v) => !Number.isFinite(v))) {
       throw new DataError('The model produced a prediction that is not a number, so no result was written. The model file may be damaged.');
     }
-    return out;
+    const keep = steps[i]?.keep ?? 1;
+    return keep === 1 ? out : out.map((v) => v * keep);
   });
   const bandOf = (f: Future): [number, number] | null => steps[f.model]?.bands?.[f.series] ?? steps[f.model]?.band ?? null;
   const anyBand = futures.some((f) => bandOf(f) !== null);
