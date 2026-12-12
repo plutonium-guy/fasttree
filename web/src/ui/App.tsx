@@ -1,3 +1,4 @@
+import { GUIDES } from './guides';
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import type { Response } from '../worker/protocol';
 import { WorkerClient } from '../worker/client';
@@ -215,6 +216,9 @@ export function App() {
       {/* A model loaded from a file, without one trained here: the results above hold their own. */}
       {hasModel && !hasResults && !training && <PredictStep state={state} dispatch={dispatch} />}
       <footer class="page-footer">
+        <nav aria-label="Guides">
+          <ul class="guides">{GUIDES.map((g) => <li key={g.href}><a href={g.href}>{g.title}</a></li>)}</ul>
+        </nav>
         <p>
           Models are trained by the real XGBoost and LightGBM libraries, compiled to run inside this browser tab. Rows
           are filtered with DuckDB, also inside this tab. Once opened, the page works without a connection (the row filter after its first use).

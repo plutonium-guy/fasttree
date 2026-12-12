@@ -8,11 +8,40 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'"
     />
-    <meta name="description" content="Train XGBoost and LightGBM models on a CSV file in your browser. No coding, and your data never leaves your computer." />
-    <title>fasttree: predict a column of your spreadsheet</title>
+    <title>Train a machine-learning model on a spreadsheet, no code | fasttree</title>
+    <meta name="description" content="Free no-code machine learning in your browser: predict a column, forecast sales, train XGBoost and LightGBM on CSV or Excel. Your data is never uploaded." />
+    <link rel="canonical" href="https://plutonium-guy.github.io/fasttree/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="fasttree" />
+    <meta property="og:title" content="Train a machine-learning model on a spreadsheet, no code | fasttree" />
+    <meta property="og:description" content="Free no-code machine learning in your browser: predict a column, forecast sales, train XGBoost and LightGBM on CSV or Excel. Your data is never uploaded." />
+    <meta property="og:url" content="https://plutonium-guy.github.io/fasttree/" />
+    <meta property="og:image" content="https://plutonium-guy.github.io/fasttree/share.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A model trained in fasttree: the verdict, how often it is right and which columns mattered" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <script type="application/ld+json">{"@context": "https://schema.org", "@type": "WebApplication", "name": "fasttree", "url": "https://plutonium-guy.github.io/fasttree/", "description": "Free no-code machine learning in your browser: predict a column, forecast sales, train XGBoost and LightGBM on CSV or Excel. Your data is never uploaded.", "applicationCategory": "BusinessApplication", "operatingSystem": "Any", "browserRequirements": "A current desktop browser with WebAssembly", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "image": "https://plutonium-guy.github.io/fasttree/share.png", "sameAs": "https://github.com/plutonium-guy/fasttree"}</script>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <!-- The first screen in plain HTML, for readers that do not run the page; main.tsx replaces it. -->
+      <main class="plain-start">
+        <h1>Predict any column of your spreadsheet.</h1>
+        <p>
+          Give this page a CSV or Excel file and click the column you want predicted. It trains a model for you, with no
+          code, and your data never leaves this computer.
+        </p>
+        <nav aria-label="Guides">
+          <ul>
+            <li><a href="./guide/predict-excel-column.html">Predict a column in Excel or CSV without code</a></li>
+            <li><a href="./guide/train-xgboost-online.html">Train XGBoost and LightGBM online, free and without code</a></li>
+            <li><a href="./guide/forecast-csv.html">Forecast sales from a CSV or Excel file, without code</a></li>
+          </ul>
+        </nav>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

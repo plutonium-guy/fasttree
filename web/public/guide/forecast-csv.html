@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
+    <title>Forecast sales from a CSV or Excel file, without code</title>
+    <meta name="description" content="Forecast daily, weekly or monthly sales from a spreadsheet in your browser. See how it would have done on past dates before you trust it." />
+    <link rel="canonical" href="https://plutonium-guy.github.io/fasttree/guide/forecast-csv.html" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="fasttree" />
+    <meta property="og:title" content="Forecast sales from a CSV or Excel file, without code" />
+    <meta property="og:description" content="Forecast daily, weekly or monthly sales from a spreadsheet in your browser. See how it would have done on past dates before you trust it." />
+    <meta property="og:url" content="https://plutonium-guy.github.io/fasttree/guide/forecast-csv.html" />
+    <meta property="og:image" content="https://plutonium-guy.github.io/fasttree/share.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A model trained in fasttree: the verdict, how often it is right and which columns mattered" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="../icon.svg" />
+    <link rel="stylesheet" href="./guide.css" />
+    <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Forecast sales from a CSV or Excel file, without code", "description": "Forecast daily, weekly or monthly sales from a spreadsheet in your browser. See how it would have done on past dates before you trust it.", "url": "https://plutonium-guy.github.io/fasttree/guide/forecast-csv.html", "image": "https://plutonium-guy.github.io/fasttree/share.png", "isPartOf": {"@type": "WebSite", "name": "fasttree", "url": "https://plutonium-guy.github.io/fasttree/"}}</script>
+  </head>
+  <body>
+    <header><a href="../"><img src="../icon.svg" alt="" width="28" height="28" /> fasttree</a></header>
+    <main>
+<h1>Forecast sales from a CSV or Excel file, without code</h1>
+<p class="lead">A file with a date and a number per row (sales per day, visits per week, revenue per month) is enough for a forecast. The important part is checking it: would it have been right on dates you already know?</p>
+<h2>What the file needs</h2>
+<ul>
+<li>A date column and a number column, one row per date.</li>
+<li>For several shops or products, a column that names them. Each keeps its own history.</li>
+<li>If you know something about the future, such as planned promotions, add rows for the coming dates with that column filled in and the number left empty.</li>
+</ul>
+<h2>Step by step</h2>
+<ol>
+<li><a href="../">Open fasttree</a> and choose the file, or take the café sales example.</li>
+<li>Take the suggestion “Forecast … for the next week”, or click the number column and tick Forecast it over time.</li>
+<li>Set how many steps to look ahead. Say whether a missing date means zero, as for a shop that was closed, and pick a country if public holidays matter.</li>
+<li>Press Train, then open the Predict tab for the chart, the likely range and a file to download.</li>
+</ol>
+<h2>How the forecast is checked</h2>
+<p>The latest fifth of the history is held back. The model forecasts it using only what was known at the time, and its misses are set against the simplest forecast there is: repeating an earlier value. If the model does not beat that, the page says “No better than guessing”.</p>
+<h2>An example where it does not work</h2>
+<p>Given daily Bitcoin prices from 2010 to 2024, the page finds that repeating the last price is as close as anything the model can learn. That is normal for market prices: their own history says very little about next week. Sales with weekdays, seasons and promotions are a different matter, because the pattern repeats.</p>
+<p><a class="go" href="../">Open fasttree</a></p>
+    </main>
+    <footer><h2>More guides</h2><ul><li><a href="./predict-excel-column.html">Predict a column in Excel or CSV without code</a></li><li><a href="./train-xgboost-online.html">Train XGBoost and LightGBM online, free and without code</a></li></ul></footer>
+  </body>
+</html>

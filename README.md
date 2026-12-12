@@ -1,5 +1,7 @@
 # fasttree
 
+**[Open fasttree](https://plutonium-guy.github.io/fasttree/)** · Guides: [predict a column in Excel or CSV](https://plutonium-guy.github.io/fasttree/guide/predict-excel-column.html), [train XGBoost and LightGBM online](https://plutonium-guy.github.io/fasttree/guide/train-xgboost-online.html), [forecast sales from a file](https://plutonium-guy.github.io/fasttree/guide/forecast-csv.html)
+
 fasttree is a web page that builds a prediction model from a spreadsheet, with no coding and no
 machine-learning knowledge needed. You drop in a CSV file, say which column you want to predict and
 which columns may help, and press Train. The page then trains and tunes two well-known gradient

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
+    <title>Predict a column in Excel or CSV without code</title>
+    <meta name="description" content="Fill in missing prices, categories or yes/no answers in a spreadsheet with a machine-learning model. Free, no code, nothing uploaded." />
+    <link rel="canonical" href="https://plutonium-guy.github.io/fasttree/guide/predict-excel-column.html" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="fasttree" />
+    <meta property="og:title" content="Predict a column in Excel or CSV without code" />
+    <meta property="og:description" content="Fill in missing prices, categories or yes/no answers in a spreadsheet with a machine-learning model. Free, no code, nothing uploaded." />
+    <meta property="og:url" content="https://plutonium-guy.github.io/fasttree/guide/predict-excel-column.html" />
+    <meta property="og:image" content="https://plutonium-guy.github.io/fasttree/share.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A model trained in fasttree: the verdict, how often it is right and which columns mattered" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="../icon.svg" />
+    <link rel="stylesheet" href="./guide.css" />
+    <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Predict a column in Excel or CSV without code", "description": "Fill in missing prices, categories or yes/no answers in a spreadsheet with a machine-learning model. Free, no code, nothing uploaded.", "url": "https://plutonium-guy.github.io/fasttree/guide/predict-excel-column.html", "image": "https://plutonium-guy.github.io/fasttree/share.png", "isPartOf": {"@type": "WebSite", "name": "fasttree", "url": "https://plutonium-guy.github.io/fasttree/"}}</script>
+  </head>
+  <body>
+    <header><a href="../"><img src="../icon.svg" alt="" width="28" height="28" /> fasttree</a></header>
+    <main>
+<h1>Predict a column in Excel or CSV without code</h1>
+<p class="lead">You have a spreadsheet where one column is known for some rows and missing for others: the price of a home, whether a customer left, the type of a product. A model can learn from the known rows and fill in the rest. Here is how to do that in a browser tab, without code and without uploading the file.</p>
+<h2>What the file needs</h2>
+<ul>
+<li>One row per thing (a home, a customer, an order) and column names in the first row.</li>
+<li>One column with the answer, filled in for as many rows as you can. A few hundred is a good start; under about 100 the result says little.</li>
+<li>Other columns that could explain the answer and that you will also know for the new rows.</li>
+</ul>
+<p>CSV, Excel (.xlsx, first sheet) and Parquet files work.</p>
+<h2>Step by step</h2>
+<ol>
+<li><a href="../">Open fasttree</a> and choose the file. To try it first, take the house prices example on the same page.</li>
+<li>Click the name of the column to predict. The page says whether it will predict a number, one of two answers, or one of several.</li>
+<li>Look at the ticked columns at the left. Untick any that you would only know <em>after</em> the answer. A “date of cancellation” gives away that a customer left, and makes the model look far better than it is.</li>
+<li>Press Train. It searches for good settings for about two minutes; you can stop early.</li>
+<li>Open the Predict tab, choose the file with the new rows, and download it with a <code>prediction</code> column added.</li>
+</ol>
+<h2>Is the result any good?</h2>
+<p>The page starts with a verdict: good, useful, weak, or no better than guessing. It is measured on rows the model did not learn from. Compare two numbers: how often the model is right, and how often you would be right by always giving the most common answer. If 90% of customers stay, a model that is right 90% of the time has learned nothing.</p>
+<h2>When it will not work</h2>
+<p>If the other columns have nothing to do with the answer, no setting will help. Add a column that could explain it, or make one from those you have, such as price per square metre.</p>
+<p><a class="go" href="../">Open fasttree</a></p>
+    </main>
+    <footer><h2>More guides</h2><ul><li><a href="./train-xgboost-online.html">Train XGBoost and LightGBM online, free and without code</a></li><li><a href="./forecast-csv.html">Forecast sales from a CSV or Excel file, without code</a></li></ul></footer>
+  </body>
+</html>

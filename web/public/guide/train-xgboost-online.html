@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'" />
+    <title>Train XGBoost and LightGBM online, free and without code</title>
+    <meta name="description" content="Train and tune real XGBoost and LightGBM models in your browser with WebAssembly. No Python, no sign-up, and the data stays on your computer." />
+    <link rel="canonical" href="https://plutonium-guy.github.io/fasttree/guide/train-xgboost-online.html" />
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="fasttree" />
+    <meta property="og:title" content="Train XGBoost and LightGBM online, free and without code" />
+    <meta property="og:description" content="Train and tune real XGBoost and LightGBM models in your browser with WebAssembly. No Python, no sign-up, and the data stays on your computer." />
+    <meta property="og:url" content="https://plutonium-guy.github.io/fasttree/guide/train-xgboost-online.html" />
+    <meta property="og:image" content="https://plutonium-guy.github.io/fasttree/share.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A model trained in fasttree: the verdict, how often it is right and which columns mattered" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="../icon.svg" />
+    <link rel="stylesheet" href="./guide.css" />
+    <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Train XGBoost and LightGBM online, free and without code", "description": "Train and tune real XGBoost and LightGBM models in your browser with WebAssembly. No Python, no sign-up, and the data stays on your computer.", "url": "https://plutonium-guy.github.io/fasttree/guide/train-xgboost-online.html", "image": "https://plutonium-guy.github.io/fasttree/share.png", "isPartOf": {"@type": "WebSite", "name": "fasttree", "url": "https://plutonium-guy.github.io/fasttree/"}}</script>
+  </head>
+  <body>
+    <header><a href="../"><img src="../icon.svg" alt="" width="28" height="28" /> fasttree</a></header>
+    <main>
+<h1>Train XGBoost and LightGBM online, free and without code</h1>
+<p class="lead">XGBoost and LightGBM are among the strongest methods for tables of data. Usually you need Python to run them. fasttree runs the real libraries, compiled to WebAssembly, inside a browser tab: no install, no account, and no upload.</p>
+<h2>What runs in the tab</h2>
+<ul>
+<li>XGBoost 3.4.2 and LightGBM 4.7.0, built from their unmodified source.</li>
+<li>A search for good settings (a TPE sampler that gives up on poor attempts early), which tries both libraries and may mix the two best models.</li>
+<li>Or your own settings: pick one library and set depth, learning rate and rounds by hand.</li>
+</ul>
+<h2>Step by step</h2>
+<ol>
+<li><a href="../">Open fasttree</a> and choose a CSV, Excel or Parquet file.</li>
+<li>Click the target column. Regression, two-class, multi-class and multi-label targets are recognised.</li>
+<li>Choose the libraries and how long to search: 30 seconds, 2 minutes or 10 minutes.</li>
+<li>Press Train. Every attempt is listed with its settings and score as it ends.</li>
+<li>Under Details, look at the real trees, every attempt, and the settings searched and chosen.</li>
+</ol>
+<h2>Take the model to Python</h2>
+<p>Python code downloads a zip with the model and a <code>predict.py</code> that prepares a file the same way the page does. The library’s own model file can be saved too, and opens in the ordinary <code>xgboost</code> or <code>lightgbm</code> package.</p>
+<h2>How it compares with a notebook</h2>
+<table>
+<thead><tr><th></th><th>fasttree</th><th>Python notebook</th></tr></thead>
+<tbody>
+<tr><th>To start</th><td>Open a page</td><td>Install Python and packages</td></tr>
+<tr><th>Settings</th><td>Searched for you, or the main three by hand</td><td>All of them, by hand or with a tuning library</td></tr>
+<tr><th>Speed</th><td>Single-threaded, with several attempts side by side</td><td>Many threads, or a graphics card</td></tr>
+<tr><th>Size</th><td>Comfortable up to a few hundred thousand rows</td><td>As much as the machine holds</td></tr>
+</tbody>
+</table>
+<p>For very large data or unusual objectives, use Python. For a table and a question, the page is quicker to start.</p>
+<p><a class="go" href="../">Open fasttree</a></p>
+    </main>
+    <footer><h2>More guides</h2><ul><li><a href="./predict-excel-column.html">Predict a column in Excel or CSV without code</a></li><li><a href="./forecast-csv.html">Forecast sales from a CSV or Excel file, without code</a></li></ul></footer>
+  </body>
+</html>

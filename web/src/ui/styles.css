@@ -1441,3 +1441,6 @@ fieldset.known legend { font-weight: 400; margin-bottom: 0.2rem; }
   .money-fields .field-row { grid-template-columns: 1fr; }
   .training, .results, .predict { padding: 0.9rem 1rem; }
 }
+
+.plain-start { max-width: 46rem; margin: 0 auto; padding: 4rem 1.25rem; }
+.guides { display: flex; flex-wrap: wrap; gap: 0.3rem 1.25rem; margin: 0 0 0.75rem; padding: 0; list-style: none; }

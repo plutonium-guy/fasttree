@@ -76,3 +76,15 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+      # Bing, Yandex and others that take part in IndexNow; the key is public by design. Google does
+      # not take part: it reads sitemap.xml, which has to be given to it once in Search Console.
+      - name: Tell search engines the pages changed
+        continue-on-error: true
+        run: |
+          sleep 20
+          site=https://plutonium-guy.github.io/fasttree/
+          curl -fsS -m 30 "${site}sitemap.xml" | grep -o '<loc>[^<]*' | cut -c6- \
+            | jq -Rn --arg key b2ec4616e4ddf14e83f158121aa1e0b5 --arg at "${site}b2ec4616e4ddf14e83f158121aa1e0b5.txt" \
+                '{host: "plutonium-guy.github.io", key: $key, keyLocation: $at, urlList: [inputs]}' \
+            | curl -sS -m 30 -w '%{http_code}\n' -H 'Content-Type: application/json; charset=utf-8' --data @- https://api.indexnow.org/indexnow
