@@ -754,7 +754,7 @@ describe('a row typed by hand', () => {
     const answer = { task: 'regression' as const, prediction: '5', probability: null, reasons: [], unusable: [] };
     expect(run(b, { type: 'predictedOne', id: 1, answer }).one.answer).toBeNull();
     const got = run(b, { type: 'predictedOne', id: 2, answer });
-    expect(got.one).toEqual({ asked: 2, waiting: false, answer });
+    expect(got.one).toEqual({ asked: 2, waiting: false, answer, values: { size: '90' } });
   });
 
   it('is not sent without a model or while training', () => {

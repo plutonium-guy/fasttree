@@ -292,7 +292,7 @@ export interface AppState {
   trainedOn: TrainedOn | null;
   previous: Previous | null;
   /** The answer for the row typed in by hand; `asked` counts the questions sent. */
-  one: { asked: number; waiting: boolean; answer: OneAnswer | null };
+  one: { asked: number; waiting: boolean; answer: OneAnswer | null; /** The row last typed. */ values?: Record<string, string> };
   /** The column whose pictures are shown; `asked` counts the questions sent. */
   look: { column: string | null; asked: number; summary: ColumnSummary | null };
   /** Shown after a run ends without an error, e.g. when it was stopped. */
@@ -665,7 +665,7 @@ function onResponse(s: AppState, r: Response): AppState {
           workers: p.workers ?? 1,
           note: p.note ?? null,
           best,
-          attempts: p.finished ? [...s.training.attempts, ...p.finished].slice(-MAX_ATTEMPTS) : s.training.attempts,
+          attempts: p.finished ? keptAttempts([...s.training.attempts, ...p.finished]) : s.training.attempts,
         },
       };
     }
@@ -1052,7 +1052,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
       const asked = s.one.asked + 1;
       return {
         ...s,
-        one: { ...s.one, asked, waiting: true },
+        one: { ...s.one, asked, waiting: true, values: e.values },
         outbox: [{ type: 'predictOne', modelIndex: s.useLoaded ? 'loaded' : 0, values: e.values, id: asked }],
       };
     }
@@ -1112,6 +1112,14 @@ function withRun(s: AppState, id: number | null): AppState {
     groups: { ...initialState.groups, asked: s.groups.asked + 1, ready: s.groupsRun === r.id },
     outbox: [{ type: 'restoreModels', models: r.models }],
   };
+}
+
+/** When there are too many: the newest, the first, and the best of those that ran to their end. */
+function keptAttempts(all: Attempt[]): Attempt[] {
+  if (all.length <= MAX_ATTEMPTS) return all;
+  const done = all.filter((a) => a.state === 'done');
+  const keep = new Set([...all.slice(-20), ...done.slice(0, 1), ...[...done].sort((a, b) => a.value - b.value).slice(0, MAX_ATTEMPTS - 100)]);
+  return all.filter((a) => keep.has(a));
 }
 
 /** The latest runs, as many as there is room for. */

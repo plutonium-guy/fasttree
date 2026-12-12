@@ -10,6 +10,7 @@
     "test:highmem": "FASTTREE_HIGHMEM=1 vitest run tests/engine/engine.highmem.test.ts",
     "test": "vitest run",
     "e2e": "playwright test",
+    "e2e:all": "RELEASE=1 playwright test",
     "export-models": "vitest run --config vitest.scripts.config.ts",
     "python-check": "npm run export-models && bash scripts/python_check.sh"
   },

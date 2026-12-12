@@ -58,9 +58,9 @@ export function Groups({ state, dispatch, on }: { state: AppState; dispatch: Dis
   const busy = state.busy !== null || state.training !== null;
   const id = file ? 'file-groups' : 'groups';
   return (
-    <details class="fold" data-testid={id}>
-      <summary data-testid={`${id}-toggle`}>Compare groups: is it as good for everyone?</summary>
-      <div class="fold-body">
+    <section class="part" data-testid={id}>
+      <h3>Compare groups: is it as good for everyone?</h3>
+      <div>
         <p class="hint">
           Pick a column that splits the rows into groups (a region, an age band, a customer type). The page compares the
           model’s answers between them on {file ? 'the rows of this file' : 'the rows set aside'}. The column does not have to be one the model learned from.
@@ -85,6 +85,6 @@ export function Groups({ state, dispatch, on }: { state: AppState; dispatch: Dis
         {g.waiting && <p class="status">Comparing…</p>}
         {g.summary && <GroupTable s={g.summary} id={`${id}-table`} rows={file ? 'the rows of this file' : 'the rows set aside'} />}
       </div>
-    </details>
+    </section>
   );
 }

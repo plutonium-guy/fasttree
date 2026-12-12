@@ -1,6 +1,6 @@
 // A history over time: forecast ahead, checked on its latest part.
 import { csvFile, parseCsv, type CsvFile } from './data';
-import { byId, download, expect, openOptions, test, uploadCsv, waitForResults } from './helpers';
+import { byId, download, expect, openOptions, test, uploadCsv, waitForResults, openTab } from './helpers';
 
 const DAY = 86_400_000;
 const START = Date.UTC(2023, 0, 2);
@@ -22,7 +22,6 @@ test('a history is forecast ahead, checked on its latest part, and the saved mod
   await uploadCsv(page, history('sales.csv', 360), 360);
   await byId(page, 'target-select').selectOption('sales');
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
-  await byId(page, 'forecast-toggle').click();
   await byId(page, 'forecast-on').check();
   await expect(byId(page, 'forecast-date')).toHaveValue('day');
   await expect(byId(page, 'task-summary')).toContainText('forecast it 7 steps ahead');
@@ -40,6 +39,7 @@ test('a history is forecast ahead, checked on its latest part, and the saved mod
   await expect(byId(page, 'backtest-note')).toContainText('smaller');
   await expect(byId(page, 'try-one')).toHaveCount(0);
 
+  await openTab(page, 'predict');
   await byId(page, 'forecast-button').click();
   await expect(byId(page, 'forecast-status')).toContainText('Forecast 7 values', { timeout: 30_000 });
   await expect(byId(page, 'forecast-chart')).toBeVisible();

@@ -174,6 +174,12 @@ function typedRows(s: Schema, rows: Record<string, string>[], cellOf: (v: Record
   return { headers: s.features.map((f) => f.name), columns: s.features.map((f) => rows.map((v) => value(v, f.name))), rows: rows.length };
 }
 
+/** One typed row as the numbers the trees are asked with. */
+export function encodeOne(s: Schema, values: Record<string, string>): Float32Array {
+  const comma = new Set(s.reading?.decimalComma ?? []);
+  return encodeFeatures(typedRows(s, [values], (v, name) => (comma.has(name) ? fromDecimalComma(v[name] ?? '') : (v[name] ?? ''))), s).x;
+}
+
 /** How the answer changes when one column moves and the rest of a row stays as it is. */
 export interface WhatIf {
   column: string;

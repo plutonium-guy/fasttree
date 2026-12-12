@@ -5,9 +5,9 @@ import { Grid, type GridColumn } from './Grid';
 import { Icon } from './icons';
 import type { Dispatch } from './App';
 import { DATA_ACCEPT, chooseFile } from './open';
-import { PSI_LARGE, PSI_SOME } from '../data/drift';
 import { stepWords } from '../data/forecast';
 import { NextChart } from './ForecastChart';
+import { Outlook } from './Outlook';
 import { TryOne } from './TryOne';
 import { downloadText } from './download';
 import type { Schema } from '../data/encode';
@@ -20,6 +20,8 @@ import { Groups } from './Groups';
 import { activeSchema, canPredict, canUseTrainedModel, formatNumber, leaderboard, plainNumber, resultsAreStale, type AppState } from './state';
 import { DropZone, FilePicker } from './UploadStep';
 
+const LEVELS = { large: 'moved a lot', some: 'moved a little', same: 'the same', usual: 'moves as it always did' } as const;
+
 /** Rows of the answer shown on the page; the download holds them all. */
 const ANSWERS_SHOWN = 100;
 
@@ -28,11 +30,18 @@ function Answers({ p }: { p: PredictionResult }) {
   const { columns, rows } = useMemo(() => {
     const [headers = [], ...rows] = Papa.parse<string[]>(p.csv, { preview: ANSWERS_SHOWN + 1, skipEmptyLines: true }).data;
     const added = new Set(p.added ?? (p.forecast ? headers.filter((h) => h.startsWith(p.forecast!.target)) : []));
-    const columns = headers.map((name, j): GridColumn => ({
-      name,
-      marked: added.has(name),
-      numeric: rows.some((r) => (r[j] ?? '') !== '') && rows.every((r) => (r[j] ?? '') === '' || Number.isFinite(Number(r[j]))),
-    }));
+    const columns = headers.map((name, j): GridColumn => {
+      const cells = rows.map((r) => r[j] ?? '').filter((c) => c !== '');
+      const marked = added.has(name);
+      return {
+        name,
+        marked,
+        numeric: cells.length > 0 && cells.every((c) => Number.isFinite(Number(c))),
+        share: marked && /^(probability|chance of )/.test(name),
+        // Whole numbers of the file itself may be codes: shown as they are.
+        exact: !marked && cells.every((c) => /^\d+$/.test(c)),
+      };
+    });
     return { columns, rows };
   }, [p]);
   return (
@@ -72,14 +81,14 @@ function FileCheck({ state, dispatch, checked, schema }: { state: AppState; disp
         Rows the model has never seen are the fairest test there is. If the file overlaps with the rows it was trained
         on, this flatters it.
       </p>
-      <details class="fold">
-        <summary data-testid="file-check-toggle">See its answers against the true ones</summary>
-        <div class="fold-body">
+      <div class="part">
+        <h3>Its answers against the true ones</h3>
+        <div>
           <WhereContext.Provider value={IN_FILE}>
             <CheckChart check={c} target={checked.target} labels={labelNames(schema)} threshold={threshold} balanced={schema.balanced === true} corrected={schema.calibration !== undefined} />
           </WhereContext.Provider>
         </div>
-      </details>
+      </div>
       <Groups state={state} dispatch={dispatch} on="file" />
     </div>
   );
@@ -117,20 +126,20 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
       : 'Give it a file with the same columns; the page adds its predictions as a new column.';
   }
 
+  const far = p?.drift?.features.filter((f) => f.level === 'large') ?? [];
+  const moved = p?.drift?.features.filter((f) => f.level !== 'same') ?? [];
   const schema = activeSchema(state);
   const spec = schema?.forecast;
   const ahead = spec ? stepWords(spec.step, spec.horizon) : '';
   const onScreen = spec !== undefined && !state.useLoaded && state.csv !== null;
 
   return (
-    <section class="card panel" aria-labelledby="step-predict">
-      <header class="panel-head">
-        <h2 id="step-predict">Use the model</h2>
-      </header>
-      <div class="panel-body">
+    <section class="predict" aria-labelledby="step-predict">
+      <h2 id="step-predict" class="visually-hidden">Use the model</h2>
+      <div>
       {spec && schema ? (
         <>
-          <h3>Forecast the next {ahead}</h3>
+          <h3>{spec.what === 'direction' ? `Will “${schema.target}” be higher in ${ahead.replace(/^1 /, 'a ')}?` : spec.what === 'swing' ? `How far will “${schema.target}” move in ${ahead.replace(/^1 /, 'a ')}?` : `Forecast the next ${ahead.replace(/^1 /, '')}`}</h3>
           <p class="hint predict-using">
             {state.useLoaded && loaded ? using : null} The forecast starts where a history ends.{' '}
             {onScreen ? 'Use the data on screen, or give it a newer file' : 'Give it a file'} with the columns “{spec.date}”, “
@@ -181,10 +190,10 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
             {p.forecast ? (
               <>
                 <p class="status" data-testid="forecast-status">
-                  Forecast {p.rows.toLocaleString('en-US')} {p.rows === 1 ? 'value' : 'values'}
-                  {p.forecast.seriesCount > 1 ? ` for ${p.forecast.seriesCount} series` : ''}: the next {p.forecast.ahead}.
+                  {p.forecast.outlook ? `${p.forecast.ahead.replace(/^\w/, (c) => c.toUpperCase())} from the last date` : `Forecast ${p.rows.toLocaleString('en-US')} ${p.rows === 1 ? 'value' : 'values'}`}
+                  {p.forecast.seriesCount > 1 ? ` for ${p.forecast.seriesCount} series` : ''}{p.forecast.outlook ? '.' : `: the next ${p.forecast.ahead}.`}
                 </p>
-                <NextChart view={p.forecast} />
+                {p.forecast.outlook ? <Outlook view={p.forecast} /> : <NextChart view={p.forecast} />}
                 <Answers p={p} />
                 {(p.forecast.gaps > 0 || p.forecast.short > 0 || p.forecast.dropped > 0 || p.forecast.blind > 0 || p.forecast.filled > 0) && (
                   <p class="warning" data-testid="forecast-warning">
@@ -223,22 +232,24 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
             )}
             {p.drift && p.drift.features[0] && (
               <div data-testid="drift">
-                {p.drift.features[0].psi >= PSI_LARGE ? (
+                {far.length > 0 ? (
                   <p class="warning" data-testid="drift-warning">
-                    This file looks different from the rows the model learned from: {p.drift.features.filter((f) => f.psi >= PSI_LARGE).slice(0, 5).map((f) => `“${f.name}”`).join(', ')}{' '}
-                    {p.drift.features.filter((f) => f.psi >= PSI_LARGE).length === 1 ? 'has' : 'have'} moved a lot. Its answers here deserve less
+                    This file looks different from the rows the model learned from: {far.slice(0, 5).map((f) => `“${f.name}”`).join(', ')}{' '}
+                    {far.length === 1 ? 'has' : 'have'} moved a lot. Its answers here deserve less
                     trust; if this is how the data now looks, train again on newer rows.
                   </p>
                 ) : (
                   <p class="hint" data-testid="drift-ok">
-                    {p.drift.features[0].psi >= PSI_SOME
+                    {p.drift.features[0].level === 'some'
                       ? `The file looks much like the rows the model learned from; “${p.drift.features[0].name}” has moved a little.`
-                      : 'The file looks like the rows the model learned from.'}
+                      : p.drift.features[0].level === 'usual' || p.drift.features.some((f) => f.level === 'usual')
+                        ? 'The history moves on as it did in the data the model learned from.'
+                        : 'The file looks like the rows the model learned from.'}
                   </p>
                 )}
-                <details class="fold">
-                  <summary data-testid="drift-toggle">How far each column has moved</summary>
-                  <div class="fold-body">
+                {moved.length > 0 && <div class="part">
+                  <h4>Columns that have moved</h4>
+                  <div>
                     <table class="check-table" data-testid="drift-table">
                       <thead>
                         <tr>
@@ -248,11 +259,11 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                         </tr>
                       </thead>
                       <tbody>
-                        {p.drift.features.slice(0, 20).map((f) => (
+                        {moved.slice(0, 20).map((f) => (
                           <tr key={f.name}>
                             <th scope="row">{f.name}</th>
                             <td>{f.psi.toFixed(3)}</td>
-                            <td>{f.psi >= PSI_LARGE ? 'moved a lot' : f.psi >= PSI_SOME ? 'moved a little' : 'the same'}</td>
+                            <td>{LEVELS[f.level]}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -263,7 +274,7 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                       the inputs moved, not whether the answers are wrong.
                     </p>
                   </div>
-                </details>
+                </div>}
               </div>
             )}
             {p.unparsedNumbers > 0 && (

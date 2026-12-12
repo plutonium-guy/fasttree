@@ -1,6 +1,6 @@
 // Several labels per row, several yes/no columns at once, rare answers weighted up, and the cut-off.
 import { csvFile, parseCsv, type CsvFile } from './data';
-import { TRAINING_TIMEOUT, byId, chooseTarget, columnCheckbox, download, expect, openOptions, predict, test, uploadCsv, waitForResults } from './helpers';
+import { TRAINING_TIMEOUT, byId, chooseTarget, columnCheckbox, download, expect, openOptions, predict, test, uploadCsv, waitForResults, openTab } from './helpers';
 
 function lcg(seed: number): () => number {
   let a = seed >>> 0;
@@ -49,6 +49,7 @@ test('a column listing several labels per row trains one answer per label', asyn
   await expect(byId(page, 'label-scores').locator('tbody tr')).toHaveCount(3);
   // The row typed by hand gets a chance for every label.
   await expect(byId(page, 'one-chances').locator('li')).toHaveCount(3, { timeout: 15_000 });
+  await openTab(page, 'predict');
   await byId(page, 'one-field-a').fill('0.95');
   await byId(page, 'one-field-b').fill('0.1');
   await expect(byId(page, 'one-answer')).toContainText('big, top');
@@ -101,7 +102,7 @@ test('rare answers can be weighted up, the cut-off moved, and more yes/no column
   await byId(page, 'also-late').check();
   await expect(byId(page, 'task-summary')).toContainText('2 yes/no columns');
   await openOptions(page);
-  await expect(columnCheckbox(page, 'late')).toHaveCount(1); // only as an answer, no longer to learn from
+  await expect(columnCheckbox(page, 'late')).toHaveCount(0); // only as an answer, no longer to learn from
   await expect(columnCheckbox(page, 'a')).toHaveCount(1);
   await byId(page, 'train-button').click();
   await expect(byId(page, 'label-scores').locator('tbody tr')).toHaveCount(2, { timeout: TRAINING_TIMEOUT });

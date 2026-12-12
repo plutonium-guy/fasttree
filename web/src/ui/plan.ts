@@ -72,6 +72,8 @@ const TASK_GOAL: Record<Task, string> = {
   multilabel: 'log loss, averaged over the labels; one two-answer model per label',
 };
 
+const libraries = (s: AppState): string => (s.engines === 'both' ? 'XGBoost and LightGBM' : s.engines === 'xgboost' ? 'XGBoost' : 'LightGBM');
+
 /** What pressing Train will do with the choices on screen, step by step. Empty until training is possible. */
 export function trainingPlan(s: AppState): { title: string; text: string }[] {
   const task = trainingTask(s);
@@ -114,14 +116,14 @@ export function trainingPlan(s: AppState): { title: string; text: string }[] {
   }
   const rules = Object.entries(rulesChosen(s));
   out.push({
-    title: 'Search for good settings',
-    text: `Two libraries of boosted trees, XGBoost and LightGBM, take turns for ${time}. Each attempt trains with one set of settings and is scored on rows held back from it (${forecast ? 'the later dates' : latest !== null && rows >= TEST_MIN_ROWS ? 'the latest of the remaining dates' : rows * 0.8 < 2000 ? 'each fifth in turn' : 'one fifth'}); it stops adding trees when that score stops improving. The first attempt uses the libraries’ defaults, later ones aim near what worked. They aim at ${forecast ? TASK_GOAL.regression : TASK_GOAL[task]}.${rules.length > 0 ? ` Throughout, ${rules.map(([name, r]) => `a higher “${name}” may never ${r === 1 ? 'lower' : 'raise'} the answer`).join(' and ')}.` : ''}`,
+    title: s.hand.on ? 'Train with your settings' : 'Search for good settings',
+    text: s.hand.on ? `No search: ${libraries(s)} with your settings, ${whole(s.hand.rounds)} rounds of trees ${s.hand.depth} deep at a learning rate of ${s.hand.rate}.` : `${s.engines === 'both' ? 'Two libraries of boosted trees, XGBoost and LightGBM, take turns' : `${libraries(s)} is tried`} for ${time}. Each attempt trains with one set of settings and is scored on rows held back from it (${forecast ? 'the later dates' : latest !== null && rows >= TEST_MIN_ROWS ? 'the latest of the remaining dates' : rows * 0.8 < 2000 ? 'each fifth in turn' : 'one fifth'}); it stops adding trees when that score stops improving. The first attempt uses the libraries’ defaults, later ones aim near what worked. They aim at ${forecast ? TASK_GOAL.regression : TASK_GOAL[task]}.${rules.length > 0 ? ` Throughout, ${rules.map(([name, r]) => `a higher “${name}” may never ${r === 1 ? 'lower' : 'raise'} the answer`).join(' and ')}.` : ''}`,
   });
   const after: string[] = [];
   if (forecast) after.push('The held-back dates are walked through in order, the model learning again before each stretch, and its misses are compared with simply repeating the earlier value. Near look-aheads get models of their own.');
   else if (rows >= TEST_MIN_ROWS) after.push('The best model of each library is scored once on the rows set aside: every number and chart you then see comes from those rows.');
   if (!forecast && task !== 'regression' && rows >= TEST_MIN_ROWS && (task === 'binary' || !s.balance)) after.push('Its chances are corrected so that “70%” means right about 7 times in 10.');
-  after.push('A mix of the two libraries is tried and offered if it does better.');
+  if (s.engines === 'both') after.push('A mix of the two libraries is tried and offered if it does better.');
   after.push(`The models you keep are trained once more on ${forecast ? 'the whole history' : 'every row'}.`);
   out.push({ title: 'Check and finish', text: after.join(' ') });
   return out;

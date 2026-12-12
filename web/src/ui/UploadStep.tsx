@@ -1,9 +1,10 @@
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
+import { Ask } from './Ask';
 import type { Dispatch } from './App';
 import { DATA_ACCEPT, chooseFile } from './open';
 import { Icon } from './icons';
-import { sampleFile } from './sample';
+import { EXAMPLES } from './sample';
 import { rowsLabel, type AppState } from './state';
 
 interface FilePickerProps {
@@ -126,17 +127,24 @@ export function Start({ state, dispatch }: { state: AppState; dispatch: Dispatch
           Choose a CSV or Excel file
         </FilePicker>
         <p class="hint">or drag one onto this box</p>
-        <p class="start-alt">
-          No file at hand?{' '}
-          <button type="button" class="link-button" data-testid="sample-button" disabled={disabled} onClick={() => choose(sampleFile())}>
-            Try it with example data
-          </button>
-        </p>
         <p class="status" aria-live="polite">
           {reading ? `Reading ${state.fileName}…` : ''}
         </p>
       </DropZone>
       <Idea />
+      <div class="examples">
+        <h2>No file at hand? Try one of these</h2>
+        <ul>
+          {EXAMPLES.map((x) => (
+            <li key={x.id}>
+              <button type="button" data-testid={x.id === 'homes' ? 'sample-button' : `sample-${x.id}`} disabled={disabled} onClick={() => choose(x.file())}>
+                <span class="example-title">{x.title}</span>
+                <span class="example-asks">{x.asks}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
       <p class="hint start-note">
         The first row must hold the column names. Excel files (.xlsx) use their first sheet; CSV and Parquet files
         work too.
@@ -148,6 +156,7 @@ export function Start({ state, dispatch }: { state: AppState; dispatch: Dispatch
 /** One line about the loaded file, with a way to swap it. */
 export function DataBar({ state, dispatch, kept }: { state: AppState; dispatch: Dispatch; kept: boolean }) {
   const csv = state.csv;
+  const [asking, setAsking] = useState(false);
   if (!csv) return null;
   const disabled = state.busy !== null || state.training !== null;
   return (
@@ -168,9 +177,23 @@ export function DataBar({ state, dispatch, kept }: { state: AppState; dispatch: 
       >
         <Icon name="plus" /> Open another file
       </FilePicker>
-      <button type="button" class="small" data-testid="start-over" disabled={disabled} onClick={() => dispatch({ type: 'startOver' })}>
+      <button type="button" class="small" data-testid="start-over" disabled={disabled} onClick={() => setAsking(true)}>
         Start over
       </button>
+      {asking && (
+        <Ask
+          testId="start-over-ask"
+          title="Start over?"
+          text={`This puts away “${state.fileName}”${state.runs.length > 0 ? ` and the ${state.runs.length === 1 ? 'model' : `${state.runs.length} models`} made from it` : ''}. You can undo it until you open another file or close the page.`}
+          yes="Start over"
+          no="Keep working"
+          onNo={() => setAsking(false)}
+          onYes={() => {
+            setAsking(false);
+            dispatch({ type: 'startOver' });
+          }}
+        />
+      )}
       {kept && (
         <p class="hint data-bar-note" data-testid="kept-note">
           Kept in this browser until you start over.

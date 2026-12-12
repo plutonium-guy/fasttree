@@ -1,5 +1,6 @@
 // Rows of a table as a dense grid: numbered rows, headings that stay in view, numbers to the right.
 import type { ComponentChildren } from 'preact';
+import { tidyCell } from './tidy';
 
 export interface GridColumn {
   name: string;
@@ -8,6 +9,10 @@ export interface GridColumn {
   numeric?: boolean;
   /** The column being predicted, or a prediction. */
   marked?: boolean;
+  /** Holds chances from 0 to 1: shown as percentages. */
+  share?: boolean;
+  /** Numbers that are names (an id, a code): shown as they are. */
+  exact?: boolean;
   /** Not used by the model. */
   faint?: boolean;
 }
@@ -39,11 +44,15 @@ export function Grid({ columns, rows, testId, label, heading }: {
               <th scope="row" class="grid-index">
                 {i + 1}
               </th>
-              {columns.map((c, j) => (
-                <td key={c.name} class={classes[j]}>
-                  {row[j] ?? ''}
-                </td>
-              ))}
+              {columns.map((c, j) => {
+                const cell = row[j] ?? '';
+                const shown = c.numeric && !c.exact ? tidyCell(cell, c.share) : cell;
+                return (
+                  <td key={c.name} class={classes[j]} title={shown === cell ? undefined : cell}>
+                    {shown}
+                  </td>
+                );
+              })}
             </tr>
           ))}
         </tbody>

@@ -8,6 +8,7 @@ import {
   columnCheckbox,
   download,
   expect,
+  openTab,
   predict,
   uploadCsv,
   waitForResults,
@@ -53,18 +54,15 @@ test('trains XGBoost and LightGBM on Quick while the page stays responsive', asy
   await byId(page, 'train-button').click();
   await expect(byId(page, 'progress')).toBeVisible();
 
-  // The page must not freeze while training: the progress text moves on, a disclosure opens and closes
-  // at once, and the main thread keeps running timers on time.
+  // The page must not freeze while training: the progress text moves on and the main thread keeps running timers on time.
   const label = page.locator('.progress-label');
   await expect(label).toHaveText(/^\d+%$/);
   const first = await label.innerText();
   await expect(label).not.toHaveText(first, { timeout: 15_000 });
 
-  const explain = page.locator('details.explain');
-  await explain.locator('summary').click();
-  await expect(explain).toHaveAttribute('open', { timeout: 1_000 });
-  await explain.locator('summary').click();
-  await expect(explain).not.toHaveAttribute('open', { timeout: 1_000 });
+  // Every attempt is listed as it comes in.
+  await expect(byId(page, 'attempts').locator('tbody tr').nth(3)).toBeVisible();
+  await expect(byId(page, 'attempts').locator('tr.is-best')).toHaveCount(1);
 
   const longestGapMs = await page.evaluate(
     () =>
@@ -95,6 +93,7 @@ test('trains XGBoost and LightGBM on Quick while the page stays responsive', asy
 
 test('downloads the model file and the raw model', async () => {
   const best = byId(page, 'leaderboard-row').first();
+  await openTab(page, 'details');
   const mixed = (await best.innerText()).includes('Mix');
 
   // The button beside the verdict saves the same file as the best row's own button.

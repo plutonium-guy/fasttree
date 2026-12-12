@@ -3,7 +3,8 @@ import { useState } from 'preact/hooks';
 import type { Dispatch } from './App';
 import { Icon } from './icons';
 import { SavedModel } from './PredictStep';
-import { alsoChosen, leaderboard, type AppState } from './state';
+import { RunList } from './Runs';
+import { alsoChosen, featureKind, type AppState, type FeatureKind } from './state';
 import { chooseTheme, savedTheme } from './theme';
 import { DataBar } from './UploadStep';
 
@@ -27,7 +28,6 @@ const STEPS: { step: Step; label: string }[] = [
 ];
 
 const TYPE_SIGN = { numeric: '#', categorical: 'A', skip: '–' } as const;
-const TYPE_WORDS = { numeric: 'a number', categorical: 'a category', skip: 'left out' } as const;
 
 function Columns({ state, dispatch, choosing }: { state: AppState; dispatch: Dispatch; choosing: boolean }) {
   const [search, setSearch] = useState('');
@@ -41,7 +41,7 @@ function Columns({ state, dispatch, choosing }: { state: AppState; dispatch: Dis
   return (
     <section class="side-section side-columns" aria-labelledby="side-columns">
       <h2 id="side-columns" class="side-title">
-        <Icon name="table" /> Columns <span class="count">{csv.columns.length}</span>
+        <Icon name="table" /> Learn from <span class="count">{csv.columns.filter((c) => state.checked[c.name] === true && c.name !== state.target && !also.includes(c.name)).length} of {csv.columns.length}</span>
       </h2>
       {csv.columns.length >= SEARCH_FROM && (
         <input type="text" class="side-search" aria-label="Search the columns" placeholder="Search…" value={search} onInput={(e) => setSearch(e.currentTarget.value)} />
@@ -50,16 +50,12 @@ function Columns({ state, dispatch, choosing }: { state: AppState; dispatch: Dis
         {shown.map((c) => {
           const target = c.name === state.target || also.includes(c.name);
           const kind = state.kinds[c.name] ?? c.kind;
+          const date = isDate(c.name);
+          const note = date ? 'a date; its parts are listed as columns of their own' : c.kind === 'skip' || c.derivedFrom !== undefined ? c.reason : undefined;
           return (
             <li key={c.name} class={target ? 'is-target-row' : state.checked[c.name] === true ? '' : 'is-off'}>
-              <span class="type-sign" title={isDate(c.name) ? 'a date; its parts are listed as columns of their own' : TYPE_WORDS[kind]} aria-hidden="true">
-                {isDate(c.name) ? 'D' : TYPE_SIGN[kind]}
-              </span>
-              <span class="side-name" title={c.name}>
-                {c.name}
-              </span>
               {target ? (
-                <span class="side-tag">predict</span>
+                <span class="type-sign" aria-hidden="true">{date ? 'D' : TYPE_SIGN[kind]}</span>
               ) : (
                 <input
                   type="checkbox"
@@ -70,41 +66,31 @@ function Columns({ state, dispatch, choosing }: { state: AppState; dispatch: Dis
                   onChange={(e) => dispatch({ type: 'featureToggled', name: c.name, checked: e.currentTarget.checked })}
                 />
               )}
+              <span class="side-name" title={note ? `${c.name}: ${note}` : c.name}>
+                {c.name}
+              </span>
+              {target ? (
+                <span class="side-tag">predict</span>
+              ) : date ? (
+                <span class="side-kind">date</span>
+              ) : (
+                <select
+                  class="side-kind"
+                  data-testid={`kind-${c.name}`}
+                  aria-label={`Read ${c.name} as`}
+                  title={c.canBeNumber ? 'How to read this column' : 'This column does not hold numbers, so it can only be a category.'}
+                  value={featureKind(state, c)}
+                  disabled={locked || !c.canBeNumber}
+                  onChange={(e) => dispatch({ type: 'kindChosen', name: c.name, kind: e.currentTarget.value as FeatureKind })}
+                >
+                  <option value="numeric">number</option>
+                  <option value="categorical">category</option>
+                </select>
+              )}
             </li>
           );
         })}
         {shown.length === 0 && <li class="hint">No column has that in its name.</li>}
-      </ul>
-    </section>
-  );
-}
-
-/** The trained models, best first; a click goes to their scores. */
-function Models({ state }: { state: AppState }) {
-  const rows = leaderboard(state);
-  if (rows.length === 0 || state.training !== null) return null;
-  const show = () => {
-    const details = document.getElementById('model-details');
-    if (details instanceof HTMLDetailsElement) details.open = true;
-    details?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-  return (
-    <section class="side-section side-models" aria-labelledby="side-models">
-      <h2 id="side-models" class="side-title">
-        <Icon name="model" /> Models <span class="count">{rows.length}</span>
-      </h2>
-      <ul class="side-list" data-testid="side-models">
-        {rows.map((r) => (
-          <li key={r.index}>
-            <button type="button" class="side-model" onClick={show}>
-              <span class="side-name">{r.engine}</span>
-              <span class="side-note">
-                {r.metric} {r.value}
-                {r.best ? ', in use' : ''}
-              </span>
-            </button>
-          </li>
-        ))}
       </ul>
     </section>
   );
@@ -116,7 +102,7 @@ export function Sidebar({ state, dispatch, kept, choosing }: { state: AppState; 
   const now = currentStep(state);
   const at = STEPS.findIndex((s) => s.step === now);
   return (
-    <aside class="sidebar" aria-label="Your project">
+    <aside id="sidebar" class="sidebar" aria-label="Your project">
       <header class="side-head">
         <p class="brand">
           <span class="brand-mark" aria-hidden="true">
@@ -154,7 +140,7 @@ export function Sidebar({ state, dispatch, kept, choosing }: { state: AppState; 
         </ol>
       </section>
 
-      <Models state={state} />
+      <RunList state={state} dispatch={dispatch} />
       <Columns state={state} dispatch={dispatch} choosing={choosing} />
       <SavedModel state={state} dispatch={dispatch} />
     </aside>

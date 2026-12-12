@@ -2,7 +2,7 @@
 // from, what a cut-off is worth, whether chances come true, whether it treats groups alike,
 // whether new data still looks like the old, and a report to hand on.
 import { csvFile, parseCsv, type CsvFile } from './data';
-import { byId, download, expect, openOptions, test, uploadCsv, waitForResults } from './helpers';
+import { byId, columnCheckbox, download, expect, openOptions, test, uploadCsv, waitForResults, openTab } from './helpers';
 
 function lcg(seed: number): () => number {
   let a = seed >>> 0;
@@ -35,7 +35,7 @@ test('a yes/no model is checked on rows set aside, priced, compared across group
   await openOptions(page);
   await byId(page, 'effort-quick').check();
   // The region is for comparing afterwards, not for learning from.
-  await page.locator('.column-choice').filter({ has: page.locator('.column-name', { hasText: /^region$/ }) }).getByRole('checkbox').uncheck();
+  await columnCheckbox(page, 'region').uncheck();
   // A higher income must never make a default look likelier.
   await byId(page, 'rules-toggle').click();
   await expect(byId(page, 'rule-region')).toHaveCount(0);
@@ -48,7 +48,7 @@ test('a yes/no model is checked on rows set aside, priced, compared across group
   await expect(byId(page, 'too-good')).toHaveCount(0);
 
   // What a cut-off is worth: a caught default saves far more than a false alarm costs, so the best one is low.
-  await byId(page, 'profit-toggle').click();
+  await openTab(page, 'details');
   await byId(page, 'profit-gain').fill('1000');
   await byId(page, 'profit-alarm').fill('50');
   await expect(byId(page, 'profit-summary')).toContainText('Most at a cut-off of');
@@ -60,15 +60,12 @@ test('a yes/no model is checked on rows set aside, priced, compared across group
   await expect(byId(page, 'cutoff-slider')).toHaveValue(String(wanted));
   await expect(use).toHaveCount(0);
 
-  await byId(page, 'scorecard-toggle').click();
   await expect(byId(page, 'scorecard-summary')).toContainText(/KS \d+(\.\d)?%, Gini \d+(\.\d)?%/);
   await expect(byId(page, 'scorecard').locator('tbody tr')).toHaveCount(10);
-  await byId(page, 'reliability-toggle').click();
   await expect(byId(page, 'reliability-summary')).toContainText(/off by \d+(\.\d)?% on average/);
   await expect(byId(page, 'reliability').locator('circle').first()).toBeVisible();
 
   // Groups by a column the model never saw.
-  await byId(page, 'groups-toggle').click();
   await byId(page, 'groups-column').selectOption('region');
   const groups = byId(page, 'groups-table').locator('tbody tr');
   await expect(groups).toHaveCount(3);
@@ -94,7 +91,6 @@ test('a yes/no model is checked on rows set aside, priced, compared across group
   await byId(page, 'predict-input').setInputFiles(loans('later.csv', 400, 3, false, 45));
   await expect(byId(page, 'drift-warning')).toContainText('“income”', { timeout: 30_000 });
   await expect(byId(page, 'drift-warning')).not.toContainText('“debt”');
-  await byId(page, 'drift-toggle').click();
   await expect(byId(page, 'drift-table').locator('tbody tr').first()).toContainText('income');
   await expect(byId(page, 'drift-table').locator('tbody tr').first()).toContainText('moved a lot');
   const out = parseCsv((await download(page, byId(page, 'download-predictions'))).text);
@@ -119,7 +115,6 @@ test('a forecast uses a column whose future values are planned, and shows period
   await page.goto('./');
   await uploadCsv(page, csvFile('plan.csv', ['day', 'promo', 'sales'], rows), 505);
   await byId(page, 'target-select').selectOption('sales');
-  await byId(page, 'forecast-toggle').click();
   await byId(page, 'forecast-on').check();
   await byId(page, 'forecast-horizon').fill('5');
   await byId(page, 'known-promo').check();
@@ -132,6 +127,7 @@ test('a forecast uses a column whose future values are planned, and shows period
   await expect(byId(page, 'backtest-periods').locator('tbody tr')).toHaveCount(3);
   await expect(byId(page, 'backtest-steps').locator('tbody tr')).toHaveCount(5);
 
+  await openTab(page, 'predict');
   await byId(page, 'forecast-button').click();
   await expect(byId(page, 'forecast-status')).toContainText('Forecast 5 values', { timeout: 30_000 });
   const out = parseCsv((await download(page, byId(page, 'download-predictions'))).text);

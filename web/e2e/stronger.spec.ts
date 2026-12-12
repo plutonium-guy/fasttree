@@ -1,7 +1,7 @@
 // The latest rows set aside, a predicted file that holds the answers, example rows in the
 // report, and a forecast of daily amounts with closed days and public holidays.
 import { csvFile, parseCsv, type CsvFile } from './data';
-import { byId, download, expect, openOptions, test, uploadCsv, waitForResults } from './helpers';
+import { byId, columnCheckbox, download, expect, openOptions, test, uploadCsv, waitForResults, openTab } from './helpers';
 
 function lcg(seed: number): () => number {
   let a = seed >>> 0;
@@ -46,7 +46,7 @@ test('loans are checked on the latest ones, the report explains three rows, and 
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'binary');
   await openOptions(page);
   await byId(page, 'effort-quick').check();
-  await page.locator('.column-choice').filter({ has: page.locator('.column-name', { hasText: /^region$/ }) }).getByRole('checkbox').uncheck();
+  await columnCheckbox(page, 'region').uncheck();
   await byId(page, 'test-by').selectOption('granted');
   await byId(page, 'how-toggle').click();
   await expect(byId(page, 'plan')).toContainText('the fifth with the latest dates in “granted” is set aside');
@@ -76,10 +76,8 @@ test('loans are checked on the latest ones, the report explains three rows, and 
   // A later file that also has the answers: the model is scored on it, group by group.
   await byId(page, 'predict-input').setInputFiles(loans('later.csv', 900, 5));
   await expect(byId(page, 'file-check-summary')).toContainText(/On its 900 rows with an answer, it was right \d+(\.\d)?% of the time \(AUC 0\.\d+\)/, { timeout: 30_000 });
-  await byId(page, 'file-groups-toggle').click();
   await byId(page, 'file-groups-column').selectOption('region');
   await expect(byId(page, 'file-groups-table').locator('tbody tr')).toHaveCount(3);
-  await byId(page, 'file-check-toggle').click();
   await shot(page, 'file-check');
   const out = parseCsv((await download(page, byId(page, 'download-predictions'))).text);
   expect(out.rows).toHaveLength(900);
@@ -106,7 +104,6 @@ test('a forecast of daily sales counts closed days as zero and knows the public 
   await page.goto('./');
   await uploadCsv(page, csvFile('shop.csv', ['day', 'sales'], rows), rows.length);
   await byId(page, 'target-select').selectOption('sales');
-  await byId(page, 'forecast-toggle').click();
   await byId(page, 'forecast-on').check();
   await byId(page, 'forecast-horizon').fill('7');
   await byId(page, 'forecast-fill').selectOption('zero');
@@ -123,6 +120,7 @@ test('a forecast of daily sales counts closed days as zero and knows the public 
   await expect(page.getByText(/counted as 0/).first()).toBeVisible();
   await shot(page, 'forecast-tables');
 
+  await openTab(page, 'predict');
   await byId(page, 'forecast-button').click();
   await expect(byId(page, 'forecast-status')).toContainText('Forecast 7 values', { timeout: 30_000 });
   const out = parseCsv((await download(page, byId(page, 'download-predictions'))).text);

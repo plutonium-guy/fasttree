@@ -54,9 +54,9 @@ export function Profit({ cut, yes, threshold, onThreshold }: { cut: CutCurve; ye
     </div>
   );
   return (
-    <details class="fold" data-testid="profit">
-      <summary data-testid="profit-toggle">Choose the cut-off by money</summary>
-      <div class="fold-body">
+    <section class="part" data-testid="profit">
+      <h3>Choose the cut-off by money</h3>
+      <div>
         <p class="hint">
           Say what each outcome is worth, in any one currency. The page then shows which cut-off would have earned most
           on the rows set aside.
@@ -99,7 +99,7 @@ export function Profit({ cut, yes, threshold, onThreshold }: { cut: CutCurve; ye
           </>
         )}
       </div>
-    </details>
+    </section>
   );
 }
 
@@ -114,9 +114,9 @@ export function ScorecardTable({ card, yes }: { card: Scorecard; yes: string }) 
   const base = rows > 0 ? total / rows : 0;
   let found = 0;
   return (
-    <details class="fold" data-testid={`${where.prefix}scorecard`}>
-      <summary data-testid={`${where.prefix}scorecard-toggle`}>Scorecard numbers: KS, Gini and tenths by score</summary>
-      <div class="fold-body">
+    <section class="part" data-testid={`${where.prefix}scorecard`}>
+      <h3>Scorecard numbers: KS, Gini and tenths by score</h3>
+      <div>
         <p data-testid={`${where.prefix}scorecard-summary`}>
           KS <strong>{percent(card.ks, 1)}</strong>, Gini <strong>{percent(card.gini, 1)}</strong>.
         </p>
@@ -159,7 +159,7 @@ export function ScorecardTable({ card, yes }: { card: Scorecard; yes: string }) 
           common “{yes}” is in the tenth than overall.
         </p>
       </div>
-    </details>
+    </section>
   );
 }
 
@@ -180,9 +180,9 @@ export function Reliability({ bins, yes, corrected, balanced }: { bins: Reliabil
   }
   const off = rows > 0 ? gap / rows : 0;
   return (
-    <details class="fold" data-testid={`${where.prefix}reliability`}>
-      <summary data-testid={`${where.prefix}reliability-toggle`}>Do its chances come true?</summary>
-      <div class="fold-body">
+    <section class="part" data-testid={`${where.prefix}reliability`}>
+      <h3>Do its chances come true?</h3>
+      <div>
         <p data-testid={`${where.prefix}reliability-summary`}>
           On {where.rows}, the chance it gave was off by {percent(off, 1)} on average from how often “{yes}” was true.
         </p>
@@ -229,6 +229,6 @@ export function Reliability({ bins, yes, corrected, balanced }: { bins: Reliabil
           A tenth with few rows says little.
         </p>
       </div>
-    </details>
+    </section>
   );
 }

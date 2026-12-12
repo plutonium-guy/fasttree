@@ -13,134 +13,72 @@ uploaded anywhere, and the page works from any static web host.
 
 Open the hosted page (or your own build, see below) in a current desktop browser.
 
-1. **Your data.** Choose or drag in a CSV, Excel (`.xlsx`, first sheet) or Parquet file with
-   column names in the first row. No file at hand? **Try it with example data** loads 500
-   made-up home sales. The data and any model you train are kept in this browser's own storage,
-   so reloading or closing the page does not lose them; **Start over** forgets them.
-2. **What to predict.** The page shows the first rows of your data. Click the name of the column
-   the model should learn to fill in (or pick it from the list). The page says in a sentence what
-   it understood: a number, one of two answers, one of several categories, or several labels at
-   once. Where another reading is possible you can switch to it.
+The page is a workbench: steps, models made and columns at the left, the data in a grid in the
+middle, what to do with it at the right, and **Train** always in view (also Ctrl or Cmd with
+Enter). The line across the top says what will happen, from rows to the final check; click a part
+to change it. The side panels can be dragged wider or hidden, and on a phone the left one is
+behind the menu button. **Undo** (Ctrl or Cmd with Z) takes back the last change, "Start over"
+included. The sun button switches between the dark and the light look.
 
-   **How this was decided, and what happens when you train** unfolds the reasoning: what the page
-   counted in the column (filled and empty cells, numbers or text, how many different values),
-   the rule that applied, and every way the column could be predicted, with the reason for each
-   one that is not possible. Pick another there to overrule the page: a number with up to 50
-   different values can be made categories, and a number in a file with dates can be forecast
-   over time. Below that, a step-by-step account of what pressing Train will do with your
-   current choices: which rows are set aside, how the columns are prepared, what the search aims
-   at and for how long, and how the result is checked.
+1. **Open your data.** Choose or drag in a CSV, Excel (`.xlsx`, first sheet) or Parquet file with
+   column names in the first row, or take one of three made-up examples (house prices, flower
+   types, café sales). The data and the models are kept in this browser's own storage, so
+   reloading or closing the page does not lose them; **Start over** forgets them, after asking.
 
-   **Several labels per row** come in two shapes. A column whose cells list labels
-   (`urgent; billing`, separated by `;`, `|` or `,`) is recognised as such: the model then says
-   for each label whether a row has it, and an empty cell means none. Or, with a yes/no column
-   chosen, open **Predict more yes/no columns at the same time** and tick the others: every
-   ticked column gets its own answer.
-3. **Train the model.** That is all that is needed: press the button. It searches for about 2
-   minutes unless you change that, runs in the background, and the page stays responsive. You can
-   **finish now with the best so far** at any time.
+2. **Choose what to predict.** Two or three suggestions come first, such as "Forecast sales for
+   the next week"; one click sets everything. Or click any column's name in the grid.
+   - **How this was decided** shows what the page counted in the column, the rule that applied and
+     every other way the column could be predicted, with the reason for each one that is not
+     possible. Pick another to overrule the page.
+   - **What is in this file** lists copies of rows, values far from all the others, half-empty
+     columns, free text and dates: what the page did about each, or a button that does it.
+   - **Worth a look** points out a column that gives the answer away, very few rows, a very rare
+     answer or many empty answers. None of these stops training.
+   - **Columns to learn from** are ticked at the left, where each can also be read as a number or
+     as a category. Columns that look like IDs or hold one value start unticked. A date is used
+     through its year, month, day and weekday. Numbers may be written like `1,234.5`, `$1,200`,
+     `45%` or, with decimal commas, `1.234,5`.
+   - **Keep rows where…** filters with conditions such as `city is Lyon`, or with SQL. It runs in
+     [DuckDB](https://duckdb.org), fetched (about 8 MB compressed) when first used, inside the tab.
+   - **New column** makes one from others: a ratio, a difference, a product, a sum, the length
+     or number of words of a text, or whether a text holds a word. It is made again by itself for later files.
+   - **Second file** adds the columns of another file by a column both have. Where the second file
+     has several rows per match, they are counted and their numbers added up and averaged.
+   - **Several labels per row** (`urgent; billing`) are recognised; or tick more yes/no columns to
+     be answered at the same time.
 
-   **Forecast it over time.** When the column is a number and the file has a date column, the
-   rows can be treated as a history (sales per day, revenue per month, one row per date): tick
-   the box, say which column holds the dates, whether the file holds several histories (one per
-   shop, product, account…), and how many steps to look ahead. The model then learns from
-   earlier values of the column and is checked on the latest fifth of the history, which it never
-   sees while learning. Columns whose future values you will really have (a planned price, a
-   promotion, a holiday) can be ticked as **known in advance**: add rows after the end of the
-   history with the date and those columns filled in and the value left empty. For daily
-   amounts (sales, visits, payments) you can say that **a date missing from the file counts as
-   0**, and pick a country whose **public holidays** the model is told of (United States, United
-   Kingdom, Germany, France, Canada, Australia, India; worked out from the calendar on the page).
+3. **Forecast over time.** For a number in a file with dates. Say how many steps to look ahead and
+   what to ask for: its **value**, whether it will be **higher or lower**, or **how far it will
+   move**. Say whether the file holds several histories (one per shop, account…), whether a missing
+   date counts as 0, which country's public holidays apply, and which columns are **known in
+   advance** (a promotion, a planned price). The check is always on the latest fifth.
 
-   **Which rows are set aside.** By default a fifth of the rows, picked at random, is kept away
-   from training for the final check. In a file with a date column you can set aside **the
-   latest fifth by date** instead: the model is then judged on a period after the one it learned
-   from, as a loan or churn model is really used.
+4. **Train.** By default the page searches for the best settings of both libraries for about 2
+   minutes (or 30 seconds, or 10 minutes). You can choose XGBoost or LightGBM alone, or set depth,
+   learning rate and rounds **by hand**. For the final check a fifth of the rows is set aside, at
+   random or the latest by date. Optional: more weight for rare answers, and rules such as "a
+   higher income never raises the answer". Every attempt is listed as it ends, with its settings
+   and score; you can finish early with the best so far, or be notified at the end.
 
-   **Rules the model must follow.** For a number column you can demand that a higher value never
-   lowers, or never raises, the answer (a higher income must never look riskier). The libraries
-   enforce it while they grow the trees.
+5. **Read the result.** The verdict comes first: **Good**, **Useful**, **Weak** or **No better than
+   guessing**, why, and what to try next. Three tabs follow.
+   - **Summary**: how often right or how far off on rows it had not seen, the range to expect on
+     other rows (for small files also from training again on other splits), the same rows answered
+     by a plain straight-line model and by the simplest guess, the chart of given against true
+     answers, the cut-off slider, and the columns that mattered.
+   - **Predict**: type one row and see the answer and why (exact SHAP values from the library), move
+     one value and watch the answer change, or give it a whole file and download it with a
+     `prediction` column (and chances, and if you like a `why` column). A forecasting model
+     continues the history instead. The page says when the new data has moved away from the
+     training data, and scores the model on a file that holds the answers.
+   - **Details**: every model made from this file side by side, with a way back to each; the
+     model's real trees, with the way one row takes; every attempt; money-based cut-offs, KS, Gini,
+     lift, whether its chances come true, and groups compared; the settings searched and chosen.
 
-   Before training the page points out what is **worth a look**: a column that gives the answer
-   away almost exactly (often one that is only filled in once the answer is known), very few
-   rows, an answer that is very rare, or many empty answers. None of these stops training.
-
-   **Graphs of your data** shows any column you pick: how its values are spread, and how they go
-   with the column you are predicting (a dot per row, or the average or share per group).
-
-   Two things are folded away until you want them:
-   - **Use only some of the rows.** Build a filter from conditions such as `city is Lyon` and
-     `price is more than 100000`, joined by "all" or "any", or write the condition in SQL. The
-     page shows how many rows the filter keeps before you use it, and your other choices are kept.
-     The filter runs in [DuckDB](https://duckdb.org), which is fetched (about 8 MB compressed) only
-     when you open the filter, and like everything else runs inside the tab.
-   - **Choose the columns it learns from, and how long it searches.** Columns that look like IDs,
-     that only count the rows, or that hold a single repeated value start unticked. A date column (`2024-03-09`, `09/03/2024`,
-     `09.03.2024`) is used through four number columns made from it: year, month, day and
-     weekday. For answers that are categories, **Pay more attention to rare answers** weights
-     rows so that every answer counts the same in total: the model misses fewer rare ones, at the
-     price of more false alarms. Each column is read as a number or a
-     category; the page guesses which, and you can change it (a column can only be a number if its
-     cells read as numbers). Numbers may be written like `1234.5`, `1,234.5`, `$1,200`, `-€5` or
-     `45%` (read as 45). A column written with decimal commas (`3,5`, `1.234,5`, as in files that
-     separate cells with `;`) is recognised and read correctly. The search takes Quick (about 30 seconds),
-     Balanced (about 2 minutes) or Thorough (about 10 minutes).
-   The page is laid out as a workbench: steps, columns and trained models at the left, the first
-   100 rows in a grid in the middle, and the model's settings at the right with **Train** always
-   in view (also Ctrl or Cmd with Enter). It is dark; the sun button switches to a light look.
-
-4. **Your model is ready.** One sentence says how good the model is on rows it had not seen: how
-   far off its guess was on average for a number, or how often it was right for a category. A
-   strip of figures follows (how often right, what it finds, false alarms, AUC, KS, how many rows
-   it was checked on); on a wide screen the results are laid out as a dashboard, the picture next
-   to what drove the answers and the deeper checks. Below
-   it, a picture of its guesses against the true values on those rows. For categories: per
-   answer, how many of its rows were found and how often the model was right when it gave that
-   answer, plus the grid of true against given answers (up to six answers). For two answers a
-   slider sets **from which chance the second answer is given** (in whole percents, and in
-   tenths of a percent below 1% and above 99%, for answers as rare as fraud), showing at once
-   how many rows that finds and how many false alarms it costs; the choice is saved with the
-   model.
-   **Choose the cut-off by money** takes what a catch is worth and what a false alarm and a miss
-   cost, and shows which cut-off would have earned most. **Scorecard numbers** gives KS, Gini and
-   the rows in tenths by score with lift; **Do its chances come true?** sets the chances it gave
-   against how often the answer was true. **Compare groups** takes any column (a region, an age
-   band) and shows, per group, how often the model is right, whom it gives the answer to and whom
-   it wrongly flags. Then a chart of the columns it paid most attention to. **Download a report**
-   writes all of this, with the settings and the limits, as one HTML page that prints; it
-   includes three of the rows the model was checked on (its lowest, a middle and its highest
-   answer) with the columns that moved each answer most.
-   After a change (a filter, other columns) and a second training, the earlier result is shown
-   next to the new one. **Save the model to a file** writes a
-   `.fasttree.json` file. **Scores, every model and the settings used** unfolds one row per
-   library with its validation score (RMSE for numbers, log loss for classes, plus MAE and R², or
-   accuracy and AUC), the number of settings tried, **Raw model for Python** (the library's own
-   model file), and the ranges searched with the settings chosen. **Change something and train
-   again** brings the choices back.
-   For a forecast the picture is the held-back end of the history next to what the model would
-   have forecast for it, and the sentence compares its misses with simply repeating the value
-   from that many steps earlier. Below it, the held-back part period by period (for each the
-   model had learned only from the dates before it) and the miss per number of steps ahead.
-5. **Use the model.** A forecasting model gives the next steps after the end of a history: the
-   data on screen, or a newer file with the same columns. You get a chart per series and a file
-   with the date, the forecast and the range it usually lands in. For other models: **Try one by hand**: type the values of one row and the answer appears at
-   once, with **why**: which columns moved it and by how much (exact SHAP values computed by the
-   library itself). For a whole file, choose a CSV, Excel or Parquet file with the same feature
-   columns (order does not matter, extra
-   columns are ignored, the target column may be missing). If the file does hold the target
-   column (at least 30 rows with an answer), the page also **scores the model on it** and lets
-   you compare groups of its rows; this works for a model loaded from a file too, so a model can
-   be checked months later on rows whose outcome has become known. The page compares the file with the
-   rows the model learned from and says when a column has moved (population stability index), a
-   sign that the answers deserve less trust. You get the same file back with a
-   `prediction` column added, plus `probability` for yes/no targets or one `probability_<class>`
-   column per class. For a yes/no target the page says whose chance it is, as in
-   `The "probability" column is the chance of "yes".` Tick the box to also get a `why` column
-   naming the three columns that moved each answer most. A several-labels model writes the
-   labels it gives each row in `prediction` and one `probability_<label>` column per label (or,
-   for several yes/no columns, `prediction_<column>` and `probability_<column>` for each). Instead of training first, you can **load
-   the model file** you saved earlier, on any computer; that link is always at the bottom of the
-   page.
+   **Save the model** writes a `.fasttree.json` file that can be loaded here later, on any
+   computer, without training. **Python code** gives a zip with the model and a `predict.py` that
+   does everything the page does to a file before predicting. **Report** writes one HTML page that
+   prints.
 
 A category value the model never saw in training is treated as missing, and the page says how
 many there were. A missing feature column is an error that names the column.
@@ -248,8 +186,14 @@ What has been measured:
 - **No GPU**, no distributed training, no ranking objectives, and no text feature engineering.
 - **No CatBoost.** It was considered and dropped before a WebAssembly build was attempted; the
   project uses the two libraries that were shown to compile from unmodified source.
-- **Browsers.** Built for and tested in current desktop Chrome. Edge, Firefox and Safari should work but are no longer tested. They need WebAssembly SIMD and
-  exception handling. One build serves all of them. Mobile browsers are not a target.
+- **Browsers.** Built for current desktop Chrome and tested there on every change; before a release
+  the same tests run in Firefox and in WebKit, Safari's engine. It needs WebAssembly SIMD and
+  exception handling. The layout fits a phone, but training on one is not a target.
+- **Joined files.** The join is not part of the model: later files to predict must already hold the
+  joined columns.
+- **Up or down.** A direction forecast looks at one distance ahead. Neighbouring weeks overlap, so
+  the true range is wider than the one shown; the verdict stays at "No better than guessing" unless
+  the model is clearly ahead.
 
 ## How tuning works
 
@@ -383,11 +327,12 @@ most runs take a couple of minutes).
 
 | Command | What it checks |
 |---|---|
-| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction and its reasons, decimal commas and dates, data warnings, graph numbers, helper workers, several labels, weighted rare answers, the cut-off, forecasting (one and several series, steps in time), worker protocol, filter conditions, page state. |
+| `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction and its reasons, decimal commas and dates, data warnings, graph numbers, data checks and made columns, baselines, score ranges, the tree reader, the page's suggestions and undo, helper workers, several labels, weighted rare answers, the cut-off, forecasting (one and several series, steps in time), worker protocol, filter conditions, page state. |
 | `cd web && npm run test:highmem` | Opt-in (about 14 s and 2.5 GB of memory, skipped by `npm test`): the engine wrapper with the heap filled past 2 GB. |
 | `engine/test/parity.sh` | Builds the engine natively and to WebAssembly and compares 12 training cases (see above). Ends with `parity ok: 12 cases`. |
-| `cd web && npm run python-check` | Exports raw models from the WebAssembly build and checks them in the Python `xgboost` and `lightgbm` packages. Creates `web/scripts/.venv` with uv. Ends with `python check ok: 6 models`. |
+| `cd web && npm run python-check` | Exports raw models from the WebAssembly build and checks them in the Python `xgboost` and `lightgbm` packages. Creates `web/scripts/.venv` with uv. Then runs exported **Python code** projects and compares their answers with the page's. |
 | `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chrome (Chromium) against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), graphs, a row typed by hand, the "why" column, a reload that keeps the session, Excel and Parquet files, decimal commas, the give-away warning, working offline, several labels in one column and several yes/no columns, weighting rare answers, the cut-off slider, the grid of true against given answers, a forecast with its check on held-back history and a saved forecasting model used on a newer file, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium` once first. |
+| `cd web && npm run e2e:all` | The same tests in Chrome, Firefox and WebKit, for a release. Run `npx playwright install` once first. |
 
 ## Project layout
 

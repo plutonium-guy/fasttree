@@ -5,7 +5,7 @@ import { byId, chooseTarget, expect, predict, test, uploadCsv, waitForResults } 
 test('the example data loads, and clicking a column name chooses what to predict', async ({ page }) => {
   await page.goto('./');
   await byId(page, 'sample-button').click();
-  await expect(page.getByText('500 rows, 6 columns')).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText('500 rows, 6 columns')).toBeVisible();
   await expect(byId(page, 'preview').locator('tbody tr')).toHaveCount(100);
   await byId(page, 'preview').getByRole('button', { name: 'price' }).click();
   await expect(byId(page, 'target-select')).toHaveValue('price');
@@ -28,11 +28,12 @@ test('filtering keeps the matching rows, survives a change of mind, and the kept
   await page.goto('./');
   await uploadCsv(page, train, 600);
   await chooseTarget(page, 'price', 'regression', 'quick');
-  expect(requests.some((u) => u.includes('duckdb')), 'DuckDB is not fetched before the filter is opened').toBe(false);
+  expect(requests.some((u) => u.includes('duckdb')), 'DuckDB is not fetched before the filter is touched').toBe(false);
 
   // One condition on a text column, whatever the capitals …
-  await byId(page, 'filter-toggle').click();
-  await expect(byId(page, 'condition')).toHaveCount(1, { timeout: 60_000 });
+  await expect(byId(page, 'condition')).toHaveCount(1);
+  await byId(page, 'condition-column').focus();
+  await expect(byId(page, 'filter-count')).toBeVisible({ timeout: 60_000 });
   expect(requests.some((u) => u.includes('duckdb'))).toBe(true);
   await byId(page, 'condition-column').selectOption('city');
   await byId(page, 'condition-value').fill('oslo');
@@ -61,7 +62,7 @@ test('filtering keeps the matching rows, survives a change of mind, and the kept
 
   // Using the rows keeps the choices already made.
   await byId(page, 'filter-apply').click();
-  await expect(page.getByText(`${osloBig} rows of 600, 5 columns`)).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText(`${osloBig} rows of 600, 5 columns`)).toBeVisible();
   await expect(byId(page, 'filter-applied')).toContainText('city is oslo and size is more than 100');
   await expect(byId(page, 'target-select')).toHaveValue('price');
   await expect(byId(page, 'effort-quick')).toBeChecked();
@@ -69,18 +70,17 @@ test('filtering keeps the matching rows, survives a change of mind, and the kept
 
   // Changing your mind brings every row back …
   await byId(page, 'filter-remove').click();
-  await expect(page.getByText('600 rows, 5 columns')).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText('600 rows, 5 columns')).toBeVisible();
   await expect(byId(page, 'filter-applied')).toBeHidden();
   await expect(byId(page, 'target-select')).toHaveValue('price');
 
   // … and a filter can be put on again, and trained on.
-  await byId(page, 'filter-toggle').click();
   await byId(page, 'condition-column').selectOption('size');
   await byId(page, 'condition-op').selectOption('gt');
   await byId(page, 'condition-value').fill('100');
   await expect(byId(page, 'filter-count')).toHaveText(`Keeps ${big} of 600 rows.`);
   await byId(page, 'filter-apply').click();
-  await expect(page.getByText(`${big} rows of 600, 5 columns`)).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText(`${big} rows of 600, 5 columns`)).toBeVisible();
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
   await byId(page, 'train-button').click();
   await waitForResults(page);

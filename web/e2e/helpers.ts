@@ -53,7 +53,7 @@ export async function download(page: Page, button: Locator): Promise<{ name: str
 /** Loads a CSV and waits until the page has read it. */
 export async function uploadCsv(page: Page, file: CsvFile, rows: number): Promise<void> {
   await byId(page, 'csv-input').setInputFiles(file);
-  await expect(page.getByText(`${rows.toLocaleString('en-US')} rows`)).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText(`${rows.toLocaleString('en-US')} rows`)).toBeVisible();
 }
 
 /** Picks the target and effort, and waits until training can start. */
@@ -65,32 +65,34 @@ export async function chooseTarget(page: Page, target: string, task: string, eff
   await expect(byId(page, 'train-button')).toBeEnabled();
 }
 
-/** Unfolds the choice of columns and search time, if it is folded. */
+/** The search time is on screen without opening anything. */
 export async function openOptions(page: Page): Promise<void> {
-  if (!(await byId(page, 'effort-quick').isVisible())) await byId(page, 'options-toggle').click();
   await expect(byId(page, 'effort-quick')).toBeVisible();
 }
 
-/** Unfolds the scores and per-library downloads under the results, if they are folded. */
+/** Goes to one of the three views of a finished model. */
+export async function openTab(page: Page, tab: 'summary' | 'predict' | 'details'): Promise<void> {
+  await byId(page, `tab-${tab}`).click();
+}
+
+/** Goes to the scores and per-library downloads. */
 export async function openDetails(page: Page): Promise<void> {
   const first = byId(page, 'leaderboard-row').first();
-  if (!(await first.isVisible())) await byId(page, 'details-toggle').click();
+  if (!(await first.isVisible())) await openTab(page, 'details');
   await expect(first).toBeVisible();
 }
 
 /** The checkbox for one column the model can learn from. */
 export function columnCheckbox(page: Page, name: string): Locator {
-  return page
-    .locator('.column-choice')
-    .filter({ has: page.locator('.column-name', { hasText: new RegExp(`^${name}$`) }) })
-    .getByRole('checkbox');
+  return byId(page, 'side-columns').getByLabel(`Learn from ${name}`, { exact: true });
 }
 
 /** Waits for training to finish and both engines to be on the leaderboard. Returns the text of each row. */
 export async function waitForResults(page: Page): Promise<string[]> {
   const rows = byId(page, 'leaderboard-row');
   // The plain-words verdict is what the person sees first; the scores are one click away.
-  await expect(byId(page, 'quality')).toBeVisible({ timeout: TRAINING_TIMEOUT });
+  await expect(byId(page, 'verdict')).toBeVisible({ timeout: TRAINING_TIMEOUT });
+  await expect(byId(page, 'quality')).toBeVisible();
   await expect(byId(page, 'progress')).toBeHidden();
   await openDetails(page);
   // Each library's best model, and above them a mix of the two when mixing did better.
@@ -100,6 +102,7 @@ export async function waitForResults(page: Page): Promise<string[]> {
   if (count === 3) expect(texts[0]).toContain('Mix');
   expect(texts.some((t) => t.includes('XGBoost 3.4.2'))).toBe(true);
   expect(texts.some((t) => t.includes('LightGBM 4.7.0'))).toBe(true);
+  await openTab(page, 'summary');
   return texts;
 }
 

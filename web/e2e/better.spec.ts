@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { strToU8, zipSync } from 'fflate';
 import { csvFile, parseCsv, type CsvFile } from './data';
-import { TRAINING_TIMEOUT, byId, download, expect, openOptions, test, uploadCsv } from './helpers';
+import { TRAINING_TIMEOUT, byId, download, expect, openOptions, openTab, test, uploadCsv } from './helpers';
 
 /** A small workbook: text, numbers, a date column (style 1) and a shared string, on the first sheet. */
 function workbook(): CsvFile {
@@ -34,7 +34,7 @@ function workbook(): CsvFile {
 test('a trained model shows how close it gets, answers a row typed by hand, and survives a reload', async ({ page }) => {
   await page.goto('./');
   await byId(page, 'sample-button').click();
-  await expect(page.getByText('500 rows')).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText('500 rows')).toBeVisible();
   await byId(page, 'target-select').selectOption('price');
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
   await expect(byId(page, 'data-warnings')).toHaveCount(0);
@@ -56,6 +56,7 @@ test('a trained model shows how close it gets, answers a row typed by hand, and 
   expect(await byId(page, 'check-chart').locator('circle').count()).toBeGreaterThan(50);
   await expect(byId(page, 'miss-chart').locator('rect').first()).toBeVisible();
 
+  await openTab(page, 'predict');
   // One row by hand: an answer at once, and it moves when a value changes.
   const answer = byId(page, 'one-answer');
   await expect(answer).toContainText('“price” would be about');
@@ -81,12 +82,14 @@ test('a trained model shows how close it gets, answers a row typed by hand, and 
   await expect(byId(page, 'kept-note')).toBeVisible(); // shown once the page has stored the session
   await page.waitForTimeout(600); // and a moment for the last change to be stored too
   await page.reload();
-  await expect(page.getByText('500 rows')).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText('500 rows')).toBeVisible();
   await expect(byId(page, 'quality')).toHaveText(quality);
+  await openTab(page, 'predict');
   await expect(byId(page, 'one-answer')).toContainText('“price” would be about');
 
   // Start over forgets it, also after another reload.
   await byId(page, 'start-over').click();
+  await byId(page, 'start-over-ask-yes').click();
   await expect(byId(page, 'sample-button')).toBeVisible();
   await page.waitForTimeout(300); // forgetting starts at once and takes a few milliseconds
   await page.reload();
@@ -97,7 +100,7 @@ test('a trained model shows how close it gets, answers a row typed by hand, and 
 test('Excel and Parquet files open, and a date is used through its parts', async ({ page }) => {
   await page.goto('./');
   await byId(page, 'csv-input').setInputFiles(workbook());
-  await expect(page.getByText('90 rows')).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText('90 rows')).toBeVisible();
   const preview = byId(page, 'preview');
   await expect(preview.locator('thead th[scope=col]')).toHaveCount(4);
   await expect(preview.locator('tbody tr').first()).toContainText('2024-01-01');
@@ -105,13 +108,13 @@ test('Excel and Parquet files open, and a date is used through its parts', async
   await byId(page, 'target-select').selectOption('price');
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
   await openOptions(page);
-  await expect(page.locator('.column-name', { hasText: 'sold (month)' })).toBeVisible();
-  await expect(page.locator('.column-name', { hasText: 'sold (weekday)' })).toBeVisible();
+  await expect(byId(page, 'side-columns').getByLabel('Learn from sold (month)')).toBeVisible();
+  await expect(byId(page, 'side-columns').getByLabel('Learn from sold (weekday)')).toBeVisible();
   await expect(byId(page, 'train-button')).toBeEnabled();
 
   const parquet = readFileSync(fileURLToPath(new URL('./homes.parquet', import.meta.url)));
   await byId(page, 'csv-input').setInputFiles({ name: 'homes.parquet', mimeType: 'application/octet-stream', buffer: parquet });
-  await expect(page.getByText('120 rows')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('.data-bar-text').getByText('120 rows')).toBeVisible({ timeout: 60_000 });
   await expect(byId(page, 'preview').locator('tbody tr').first()).toContainText('2024-01-01');
   await byId(page, 'target-select').selectOption('price');
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
@@ -134,14 +137,13 @@ test('a semicolon file with decimal commas is read as numbers, and the filter of
   }
   await page.goto('./');
   await byId(page, 'csv-input').setInputFiles({ name: 'eu.csv', mimeType: 'text/csv', buffer: Buffer.from(lines.join('\n')) });
-  await expect(page.getByText('90 rows')).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText('90 rows')).toBeVisible();
   await expect(byId(page, 'preview').locator('tbody tr').first()).toContainText('30,5');
   await byId(page, 'target-select').selectOption('price');
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
 
-  await byId(page, 'filter-toggle').click();
-  await expect(byId(page, 'condition')).toHaveCount(1, { timeout: 60_000 });
-  await expect(page.locator('.condition-range')).toContainText('goes from 30.5 to 130.5');
+  await byId(page, 'condition-column').focus(); // the filter tool is fetched on the first touch
+  await expect(page.locator('.condition-range')).toContainText('goes from 30.5 to 130.5', { timeout: 60_000 });
   await byId(page, 'condition-op').selectOption('gt');
   await byId(page, 'condition-value').fill('100,25'); // typed the way the column is written
   await expect(byId(page, 'filter-count')).toHaveText(`Keeps ${big} of 90 rows.`);
@@ -152,7 +154,7 @@ test('a semicolon file with decimal commas is read as numbers, and the filter of
   await byId(page, 'filter-sql').fill(`"city" = 'LYON'`);
   await expect(byId(page, 'filter-count')).toHaveText(`Keeps ${lyon} of 90 rows.`);
   await byId(page, 'filter-apply').click();
-  await expect(page.getByText(`${lyon} rows of 90`)).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText(`${lyon} rows of 90`)).toBeVisible();
   // The kept rows are still read with a decimal comma.
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
 });
@@ -162,7 +164,7 @@ test('a column that gives the answer away is pointed out and can be left out', a
   for (let i = 0; i < 120; i++) rows.push([String(i % 7), i % 3 === 0 ? 'closed' : 'open', i % 3 === 0 ? 'yes' : 'no']);
   await page.goto('./');
   await byId(page, 'csv-input').setInputFiles(csvFile('churn.csv', ['visits', 'status', 'churned'], rows));
-  await expect(page.getByText('120 rows')).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText('120 rows')).toBeVisible();
   await byId(page, 'target-select').selectOption('churned');
   const warnings = byId(page, 'data-warnings');
   await expect(warnings).toContainText('“status” gives “churned” away almost exactly');
@@ -184,7 +186,7 @@ test('once opened, the page works without a connection', async ({ page, context,
   await page.reload();
   await expect(byId(page, 'sample-button')).toBeVisible();
   await byId(page, 'sample-button').click();
-  await expect(page.getByText('500 rows')).toBeVisible();
+  await expect(page.locator('.data-bar-text').getByText('500 rows')).toBeVisible();
   await byId(page, 'target-select').selectOption('price');
   await expect(byId(page, 'task-summary')).toHaveAttribute('data-task', 'regression');
   await context.setOffline(false);
