@@ -300,6 +300,8 @@ print(booster.predict(X))
 LightGBM's model file already records which columns are categorical, so a plain numeric matrix is
 enough.
 
+What could come next is in [ROADMAP.md](ROADMAP.md).
+
 ## Building from source
 
 Prerequisites: Emscripten 7.0.4 (for example from Homebrew), CMake 3.28 or newer, Ninja, Node 24,
