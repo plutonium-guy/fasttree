@@ -29,6 +29,11 @@ export interface ForecastChoice {
   known?: string[];
   /** A missing date means nothing happened: it counts as 0 instead of taking the value before it. */
   fill?: 'zero';
+  /**
+   * What is forecast. Absent: the value itself, at every step. `direction`: whether the value
+   * `horizon` steps later is higher; `swing`: how far it will have moved by then, either way.
+   */
+  what?: 'direction' | 'swing';
   /** A country whose public holidays the model is told of (a code of `HOLIDAY_COUNTRIES`); daily histories only. */
   holidays?: string;
 }
@@ -70,6 +75,8 @@ export interface ForecastSpec extends ForecastChoice {
    * of an older version: they are given as they are.
    */
   relative?: boolean;
+  /** Those differences are further divided by the value H steps back, so that only proportions count. */
+  scaled?: boolean;
   /** Steps follow the calendar: a missing date is filled with the value before it. Absent: steps are rows. */
   grid?: boolean;
   /**
@@ -350,7 +357,8 @@ function cellsFor(s: Series, p: number, day: number, spec: ForecastSpec, h: numb
   const at = (i: number): number => (i >= 0 && i < s.y.length ? s.y[i]! : NaN);
   const out: string[] = [];
   const from = spec.relative ? at(p - h) : 0;
-  for (const o of spec.offsets) out.push(text(at(p - h - o) - from));
+  const unit = spec.scaled ? at(p - h) : 1;
+  for (const o of spec.offsets) out.push(text((at(p - h - o) - from) / unit));
   for (const w of spec.windows) {
     let sum = 0;
     let n = 0;
@@ -361,9 +369,9 @@ function cellsFor(s: Series, p: number, day: number, spec: ForecastSpec, h: numb
         n++;
       }
     }
-    out.push(n === w ? text(sum / n - from) : '');
+    out.push(n === w ? text((sum / n - from) / unit) : '');
   }
-  out.push(text(at(p - h) - at(p - h - 1)));
+  out.push(text((at(p - h) - at(p - h - 1)) / unit));
   const origin = s.rows[p - h];
   for (const col of cols.carried) out.push(origin === undefined ? '' : (col[origin] ?? ''));
   // Known in advance: the row of the day itself, which for the future is a row without a value yet.
@@ -456,6 +464,7 @@ export function readHistory(t: Table, target: string, choice: ForecastChoice, fe
     date: choice.date, series: choice.series, horizon: choice.horizon, ...(known.length > 0 ? { known: known.map((f) => f.name) } : {}),
     ...(zero && grid ? { fill: 'zero' as const } : {}), ...(holidays ? { holidays } : {}),
     order, step, ...reach(choice.horizon, typical), relative: true, carried: carried.map((f) => f.name), calendar, ...(grid ? { grid: true } : {}),
+    ...(choice.what ? { what: choice.what } : {}), ...(choice.what && series.every((s) => s.y.every((v) => v > 0)) ? { scaled: true } : {}),
   };
   const kinds = Object.fromEntries(others.map((f) => [f.name, f.kind]));
   return {
@@ -486,6 +495,25 @@ export function stepRows(history: History, h: number): { table: Table; moments: 
     }
   });
   return { table: { headers: [...features.map((f) => f.name), target], columns: [...cols, change], rows: moments.length }, moments };
+}
+
+/** The two answers of a forecast of the direction. In this order the second one, whose chance is given, is "up". */
+export const DIRECTIONS = ['down or the same', 'up'] as const;
+
+/**
+ * The same rows with what is asked for in the place of the change: up or not, or how far the
+ * value moves (in percent where the history only has positive values, else in its own unit).
+ */
+export function askedOf(history: History, rows: { table: Table; moments: Moment[] }): Table {
+  const { table, moments } = rows;
+  const { what, scaled } = history.spec;
+  if (!what) return table;
+  const answers = table.columns[table.columns.length - 1]!.map((cell, i) => {
+    const change = Number(cell);
+    if (what === 'direction') return DIRECTIONS[change > 0 ? 1 : 0];
+    return text(Math.abs(scaled ? (100 * change) / moments[i]!.base : change));
+  });
+  return { ...table, columns: [...table.columns.slice(0, -1), answers] };
 }
 
 /**

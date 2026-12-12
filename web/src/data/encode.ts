@@ -4,6 +4,7 @@ import { classLabelsOf, isMissing, labelsOfCell, parseNumber, severalLabels, usa
 import type { ForecastSpec } from './forecast';
 import type { Reading } from './reading';
 import type { Fold } from './split';
+import { sourcesOf, type Made } from './recipe';
 import type { Calibration } from '../tuner/metrics';
 
 export interface FeatureSpec {
@@ -20,7 +21,9 @@ export interface FeatureSpec {
  * per bin and a last one for empty cells. Categories: one share per category, in `categories`
  * order, and a last one for empty or unknown cells.
  */
-export interface Seen { edges?: number[]; shares: number[] }
+export interface Seen { edges?: number[]; shares: number[];
+  /** A history over time: how far its own latest part lay from the whole (the same index as a later file gets). A series that keeps growing always moves. */
+  own?: number }
 export interface Schema {
   target: string;
   task: Task;
@@ -28,6 +31,8 @@ export interface Schema {
   features: FeatureSpec[];
   /** How the training file's columns were read, so later files are read the same way. */
   reading?: Reading;
+  /** Columns worked out from others, so that a later file gets them too. Only those the model uses. */
+  made?: Made[];
   /** Two answers only: the chance from which the second answer is given. Absent means 0.5. */
   threshold?: number;
   /** Trained with rare answers weighted up, so its chances lean towards them. */
@@ -117,8 +122,9 @@ export function buildSchema(
     for (const v of categories) if (typical === null || counts.get(v)! > counts.get(typical)!) typical = v;
     return { name: f.name, kind: 'categorical', categories, ...(typical === null ? {} : { typical }) };
   });
-  const reading = readingFor(t, specs);
-  const rest = { features: specs, ...(reading ? { reading } : {}) };
+  const made = madeFor(t, specs.map((f) => f.name));
+  const reading = readingFor(t, [...specs.map((f) => f.name), ...made.flatMap(sourcesOf)]);
+  const rest = { features: specs, ...(reading ? { reading } : {}), ...(made.length > 0 ? { made } : {}) };
   if (task === 'multilabel') {
     if (labelColumns && labelColumns.length > 0) {
       const columns = [...new Set(labelColumns)];
@@ -248,10 +254,18 @@ function middleNumber(col: string[]): string | null {
   return String(Number(values[(values.length - 1) >> 1]!.toPrecision(6)));
 }
 
-/** The part of the table's reading that the chosen features depend on. */
-function readingFor(t: Table, specs: FeatureSpec[]): Reading | null {
+/** The made columns among `names`, with any they are made from in turn, in the order they must be made. */
+export function madeFor(t: Table, names: string[]): Made[] {
+  const need = new Set(names);
+  const all = t.made ?? [];
+  for (const m of [...all].reverse()) if (need.has(m.name)) for (const s of sourcesOf(m)) need.add(s);
+  return all.filter((m) => need.has(m.name));
+}
+
+/** The part of the table's reading that the named columns depend on. */
+function readingFor(t: Table, names: string[]): Reading | null {
   if (!t.reading) return null;
-  const used = new Set(specs.map((f) => f.name));
+  const used = new Set(names);
   const decimalComma = t.reading.decimalComma.filter((name) => used.has(name));
   const dates: Reading['dates'] = {};
   for (const [part, source] of Object.entries(t.derived ?? {})) {

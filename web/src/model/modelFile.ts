@@ -1,5 +1,6 @@
 import { HOLIDAY_COUNTRIES } from '../data/holidays';
 import type { FeatureSpec, Schema, Seen } from '../data/encode';
+import { sourcesOf, takesTwo, type Made, type MadeKind, MADE_WORDS } from '../data/recipe';
 import type { ForecastSpec, StepModel } from '../data/forecast';
 import type { DateOrder, Reading } from '../data/reading';
 import type { Calibration, Scores } from '../tuner/metrics';
@@ -72,9 +73,10 @@ function parseFeature(v: unknown, index: number): FeatureSpec {
     const x = v.seen;
     if (!isObj(x) || !Array.isArray(x.shares) || !x.shares.every(isNum)) return {};
     const edges = Array.isArray(x.edges) && x.edges.every(isNum) ? [...(x.edges as number[])] : null;
+    const own = isNum(x.own) ? { own: x.own } : {};
     const want = bins === null ? (edges ? edges.length + 2 : -1) : bins + 1;
     if (x.shares.length !== want) return {};
-    return { seen: { ...(bins === null && edges ? { edges } : {}), shares: [...(x.shares as number[])] } };
+    return { seen: { ...(bins === null && edges ? { edges } : {}), shares: [...(x.shares as number[])], ...own } };
   };
   if (v.kind === 'numeric') return { name, kind: 'numeric', ...typical, ...seenOf(null) };
   if (v.kind === 'categorical') {
@@ -110,6 +112,7 @@ function parseSchema(v: unknown): Schema {
   return {
     target: v.target, task, classLabels, features,
     ...(reading ? { reading } : {}),
+    ...(v.made !== undefined ? { made: parseMade(v.made) } : {}),
     ...(threshold !== null ? { threshold } : {}),
     ...(v.balanced === true ? { balanced: true } : {}),
     ...(labelSource ? { labelSource } : {}),
@@ -118,6 +121,24 @@ function parseSchema(v: unknown): Schema {
     ...(v.calibrations !== undefined ? { calibrations: parseCalibrations(v.calibrations, task, v.classLabels.length) } : {}),
     ...(v.monotone !== undefined ? { monotone: parseMonotone(v.monotone, features) } : {}),
   };
+}
+
+function parseMade(v: unknown): Made[] {
+  const wrong = () => bad('the notes on the columns worked out from others are not valid.');
+  if (!Array.isArray(v)) throw wrong();
+  return v.map((x: unknown): Made => {
+    if (!isObj(x) || !isStr(x.name) || x.name === '' || !isStr(x.kind) || !(x.kind in MADE_WORDS) || !isStr(x.a)) throw wrong();
+    const kind = x.kind as MadeKind;
+    if (takesTwo(kind)) {
+      if (!isStr(x.b)) throw wrong();
+      return { name: x.name, kind, a: x.a, b: x.b };
+    }
+    if (kind === 'contains') {
+      if (!isStr(x.text)) throw wrong();
+      return { name: x.name, kind, a: x.a, text: x.text };
+    }
+    return { name: x.name, kind, a: x.a };
+  });
 }
 
 function parseCalibration(v: unknown, task: Task): Calibration {
@@ -144,7 +165,8 @@ function parseMonotone(v: unknown, features: FeatureSpec[]): Record<string, 1 | 
 function parseForecast(v: unknown, task: Task): ForecastSpec {
   const wrong = () => bad('the notes on how it forecasts are not valid.');
   const whole = (x: unknown): x is number => isNum(x) && Number.isInteger(x) && x >= 0;
-  if (task !== 'regression' || !isObj(v) || !isStr(v.date) || !(v.series === null || isStr(v.series))) throw wrong();
+  const what = isObj(v) && (v.what === 'direction' || v.what === 'swing') ? v.what : null;
+  if (task !== (what === 'direction' ? 'binary' : 'regression') || !isObj(v) || !isStr(v.date) || !(v.series === null || isStr(v.series))) throw wrong();
   if (!whole(v.horizon) || v.horizon < 1 || !ORDERS.includes(v.order as DateOrder)) throw wrong();
   const step = v.step;
   if (!isObj(step) || (step.unit !== 'day' && step.unit !== 'month' && step.unit !== 'weekday') || !whole(step.n) || step.n < 1) throw wrong();
@@ -181,6 +203,8 @@ function parseForecast(v: unknown, task: Task): ForecastSpec {
     date: v.date, series: v.series, horizon: v.horizon, order: v.order as DateOrder,
     step: step.unit === 'weekday' ? { unit: 'weekday', n: 1 } : step.unit === 'month' && step.dom !== undefined ? { unit: 'month', n: step.n, dom: step.dom as number } : { unit: step.unit, n: step.n },
     ...(v.relative === true ? { relative: true } : {}),
+    ...(v.scaled === true ? { scaled: true } : {}),
+    ...(what ? { what } : {}),
     ...(v.fill === 'zero' ? { fill: 'zero' as const } : {}),
     ...(isStr(v.holidays) && HOLIDAY_COUNTRIES[v.holidays] !== undefined ? { holidays: v.holidays } : {}),
     offsets: [...(v.offsets as number[])], windows: [...(v.windows as number[])], carried: [...(v.carried as string[])], calendar: [...(v.calendar as string[])],
@@ -327,6 +351,9 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
   if (reading && reading.decimalComma.length > 0) {
     lines.push('', `These columns were written with a decimal comma and read as ordinary numbers (3,5 is 3.5): ${reading.decimalComma.join(', ')}`);
   }
+  for (const made of m.schema.made ?? []) {
+    lines.push('', `"${made.name}" is worked out from ${sourcesOf(made).map((x) => `"${x}"`).join(' and ')}: ${made.kind === 'contains' ? `1 when the text has "${made.text}" in it, else 0` : MADE_WORDS[made.kind]}.`);
+  }
   for (const [name, order] of Object.entries(reading?.dates ?? {})) {
     lines.push('', `The columns "${name} (year)", "(month)", "(day)" and "(weekday)" come from the date column "${name}", read as ${order.split('').join('-')} (y = year, m = month, d = day). Weekday: Monday = 1 … Sunday = 7.`);
   }
@@ -351,7 +378,12 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
     if (m.schema.threshold !== undefined) lines.push(`fasttree answers "${label}" from a probability of ${m.schema.threshold} on (a cut-off chosen by hand).`);
   }
   const f = m.schema.forecast;
-  if (f) {
+  if (f?.what) {
+    lines.push(
+      '', `This model looks ${f.horizon} steps ahead and says ${f.what === 'direction' ? `whether "${m.schema.target}" will then be higher than now` : `how far "${m.schema.target}" will have moved by then, either way${f.scaled ? ', in percent' : ''}`}.`,
+      `Its columns are built from the history as of now: earlier values and averages minus the value now${f.scaled ? ', divided by the value now' : ''}.`,
+    );
+  } else if (f) {
     lines.push(
       '', `This is a forecasting model. It looks ${f.horizon} steps ahead and outputs the CHANGE of "${m.schema.target}" since ${f.horizon} steps before the moment it forecasts: add that earlier value to get the forecast.`,
       'Its columns are built from the history, per series in date order:',

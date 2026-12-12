@@ -9,3 +9,4 @@ if [ ! -x .venv/bin/python ]; then
 fi
 "$UV" pip install --python .venv/bin/python -q xgboost==3.4.1 lightgbm==4.7.0 numpy pandas
 .venv/bin/python python_check.py
+.venv/bin/python python_projects.py

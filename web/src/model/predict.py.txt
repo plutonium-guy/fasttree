@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Predicts with a model made in fasttree, outside the browser.
+
+    pip install -r requirements.txt
+    python predict.py new_rows.csv predictions.csv
+
+It reads model.fasttree.json from the folder it is in, prepares the columns the way the page did
+(dates, decimal commas, categories, worked-out columns, the history of a forecast) and writes the
+file back with the answers added. From your own code: `from predict import Model`, then
+`Model().predict(data_frame)`, where every cell of the frame is text (read it with dtype=str).
+"""
+import calendar
+import json
+import math
+import re
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+MISSING = {"", "na", "n/a", "nan", "null", "none"}
+NUMBER = re.compile(r"^([+-]?)([$€£₹¥]?)([+-]?)(?:([1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?)|((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))(%?)$", re.ASCII)
+COMMA = re.compile(r"^([+-]?[$€£₹¥]?[+-]?)(\d{1,3}(?:[.   ]\d{3})+|\d+)(?:,(\d+))?(%?)$", re.ASCII)
+YMD = re.compile(r"^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})(?:[T ].*)?$", re.ASCII)
+XXY = re.compile(r"^(\d{1,2})([-/.])(\d{1,2})\2(\d{4})(?:[T ,].*)?$", re.ASCII)
+EPOCH = date(1970, 1, 1)
+
+
+def missing(cell):
+    return cell is None or (isinstance(cell, float) and math.isnan(cell)) or str(cell).strip().lower() in MISSING
+
+
+def number(cell):
+    if missing(cell):
+        return math.nan
+    m = NUMBER.match(str(cell).strip())
+    if not m:
+        return math.nan
+    sign1, currency, sign2, grouped, plain, percent = m.groups()
+    if (sign1 and sign2) or (currency and percent):
+        return math.nan
+    value = float((sign1 or sign2) + (grouped.replace(",", "") if grouped else plain))
+    return value if math.isfinite(value) else math.nan
+
+
+def from_decimal_comma(cell):
+    m = COMMA.match(str(cell).strip())
+    if not m:
+        return cell
+    prefix, whole, decimals, percent = m.groups()
+    return prefix + re.sub(r"[.   ]", "", whole) + ("" if decimals is None else "." + decimals) + percent
+
+
+def parse_date(cell, order):
+    if missing(cell):
+        return None
+    text = str(cell).strip()
+    m = (YMD if order == "ymd" else XXY).match(text)
+    if not m:
+        return None
+    if order == "ymd":
+        y, mo, d = int(m[1]), int(m[3]), int(m[4])
+    elif order == "dmy":
+        y, mo, d = int(m[4]), int(m[3]), int(m[1])
+    else:
+        y, mo, d = int(m[4]), int(m[1]), int(m[3])
+    try:
+        return date(y, mo, d)
+    except ValueError:
+        return None
+
+
+def worked_out(made, a, b):
+    if missing(a):
+        return ""
+    kind = made["kind"]
+    if kind == "length":
+        return str(len(a.strip()))
+    if kind == "words":
+        return str(len(a.split()))
+    if kind == "contains":
+        return "1" if made["text"].strip().lower() in a.lower() else "0"
+    x, y = number(a), number(b)
+    if math.isnan(x) or math.isnan(y) or (kind == "ratio" and y == 0):
+        return ""
+    v = {"ratio": lambda: x / y, "difference": lambda: x - y, "sum": lambda: x + y, "product": lambda: x * y}[kind]()
+    return "%.12g" % v
+
+
+def calibrated(p, c):
+    if not c:
+        return p
+    p = np.clip(p, 1e-6, 1 - 1e-6)
+    return 1 / (1 + np.exp(-(c["a"] * np.log(p / (1 - p)) + c["b"])))
+
+
+class Model:
+    def __init__(self, path=None):
+        file = Path(path) if path else Path(__file__).with_name("model.fasttree.json")
+        self.m = json.loads(file.read_text(encoding="utf-8"))
+        self.schema = self.m["schema"]
+        self.forecast = self.schema.get("forecast")
+        listed = self.schema["task"] == "multilabel" or bool(self.forecast and self.forecast.get("steps"))
+        self.main = self._open(self.m["engine"], self.m["nativeModel"], listed)
+        blend = self.m.get("blend")
+        self.other = self._open(blend["engine"], blend["nativeModel"], listed) if blend else None
+
+    def _open(self, engine, text, listed):
+        out = []
+        for part in json.loads(text) if listed else [text]:
+            if engine == "xgboost":
+                import xgboost
+
+                booster = xgboost.Booster()
+                booster.load_model(bytearray(part, "utf-8"))
+            else:
+                import lightgbm
+
+                booster = lightgbm.Booster(model_str=part)
+            out.append((engine, booster))
+        return out
+
+    def _ask(self, opened, x):
+        engine, booster = opened
+        if engine == "xgboost":
+            import xgboost
+
+            types = ["q" if f["kind"] == "numeric" else "c" for f in self.schema["features"]]
+            data = xgboost.DMatrix(x, missing=np.nan, feature_types=types, enable_categorical=True)
+            out = booster.predict(data, validate_features=False)
+        else:
+            out = booster.predict(x.astype(np.float64))
+        out = np.asarray(out, dtype=np.float64)
+        return out.reshape(len(x), -1)
+
+    def prepare(self, df):
+        """The file's cells as the page read them, with date parts and worked-out columns added."""
+        df = df.copy().astype(object).where(df.notna(), "")
+        df.columns = [str(c).strip() for c in df.columns]
+        reading = self.schema.get("reading") or {}
+        for name in reading.get("decimalComma", []):
+            if name in df:
+                df[name] = [from_decimal_comma(c) for c in df[name]]
+        for name, order in (reading.get("dates") or {}).items():
+            if name not in df:
+                continue
+            days = [parse_date(c, order) for c in df[name]]
+            for part, get in (("year", lambda d: d.year), ("month", lambda d: d.month), ("day", lambda d: d.day), ("weekday", lambda d: d.isoweekday())):
+                if f"{name} ({part})" not in df:
+                    df[f"{name} ({part})"] = ["" if d is None else str(get(d)) for d in days]
+        for made in self.schema.get("made") or []:
+            if made["name"] in df or made["a"] not in df or ("b" in made and made["b"] not in df):
+                continue
+            b = df[made["b"]] if "b" in made else [""] * len(df)
+            df[made["name"]] = [worked_out(made, str(x), str(y)) for x, y in zip(df[made["a"]], b)]
+        return df
+
+    def matrix(self, columns, rows):
+        x = np.full((rows, len(self.schema["features"])), np.nan, dtype=np.float32)
+        for i, f in enumerate(self.schema["features"]):
+            if f["name"] not in columns:
+                raise KeyError(f'The column "{f["name"]}" is missing.')
+            cells = columns[f["name"]]
+            if f["kind"] == "numeric":
+                x[:, i] = [number(c) for c in cells]
+            else:
+                codes = {v: k for k, v in enumerate(f.get("categories") or [])}
+                x[:, i] = [np.nan if missing(c) else codes.get(str(c).strip(), np.nan) for c in cells]
+        return x
+
+    def raw(self, x):
+        """The model's answers for encoded rows, the two libraries mixed and the chances corrected."""
+        s = self.schema
+        main = np.hstack([self._ask(b, x) for b in self.main])
+        if self.other:
+            blend = self.m["blend"]
+            other = np.hstack([self._ask(b, x) for b in self.other])
+            w = np.asarray(blend.get("weights") or [blend["weight"]], dtype=np.float64)
+            main = w * main + (1 - w) * other
+            if s["task"] == "multiclass" and blend.get("weights"):
+                main /= main.sum(axis=1, keepdims=True)
+        if s["task"] == "binary":
+            return calibrated(main, s.get("calibration"))
+        if s.get("calibrations"):
+            main = np.column_stack([calibrated(main[:, k], c) for k, c in enumerate(s["calibrations"])])
+            if s["task"] == "multiclass":
+                main /= main.sum(axis=1, keepdims=True)
+        return main
+
+    def predict(self, df):
+        """`df` with the answers added; for a forecasting model, the dates after the history."""
+        table = self.prepare(df)
+        if self.forecast:
+            return self._future(table)
+        s = self.schema
+        out = df.copy()
+        raw = self.raw(self.matrix(table, len(table)))
+        labels = s["classLabels"]
+        if s["task"] == "regression":
+            out["prediction"] = raw[:, 0]
+        elif s["task"] == "binary":
+            out["prediction"] = [labels[1] if p >= s.get("threshold", 0.5) else labels[0] for p in raw[:, 0]]
+            out["probability"] = raw[:, 0]
+        elif s["task"] == "multiclass":
+            out["prediction"] = [labels[k] for k in raw.argmax(axis=1)]
+            for k, label in enumerate(labels):
+                out[f"probability_{label}"] = raw[:, k]
+        else:
+            source = s.get("labelSource") or {}
+            if source.get("kind") == "columns":
+                for k, name in enumerate(source["columns"]):
+                    out[f"prediction_{name}"] = [source["values"][k][1 if p >= 0.5 else 0] for p in raw[:, k]]
+            else:
+                join = source.get("separator", ";")
+                out["prediction"] = [join.join(l for k, l in enumerate(labels) if row[k] >= 0.5) for row in raw]
+            for k, label in enumerate(labels):
+                out[f"probability_{label}"] = raw[:, k]
+        return out
+
+    # ---- forecasting ----
+
+    def _add_steps(self, day, k):
+        step = self.forecast["step"]
+        if step["unit"] == "day":
+            return day + k * step["n"]
+        d = EPOCH + timedelta(days=day)
+        if step["unit"] == "weekday":
+            for _ in range(k):
+                d += timedelta(days=1)
+                while d.isoweekday() > 5:
+                    d += timedelta(days=1)
+            return (d - EPOCH).days
+        months = d.year * 12 + d.month - 1 + k * step["n"]
+        y, mo = divmod(months, 12)
+        at_end = d.day == calendar.monthrange(d.year, d.month)[1]
+        want = step.get("dom") or (31 if at_end else d.day)
+        return (date(y, mo + 1, min(want, calendar.monthrange(y, mo + 1)[1])) - EPOCH).days
+
+    def _slot(self, day, first):
+        step = self.forecast["step"]
+        if step["unit"] == "day":
+            return (day - first) // step["n"] if (day - first) % step["n"] == 0 else None
+        d, f = EPOCH + timedelta(days=day), EPOCH + timedelta(days=first)
+        if step["unit"] == "weekday":
+            return None if d.isoweekday() > 5 else (day + 3) // 7 * 5 + (day + 3) % 7
+        months = d.year * 12 + d.month - f.year * 12 - f.month
+        return months // step["n"] if months % step["n"] == 0 else None
+
+    def _series(self, table):
+        spec, target = self.forecast, self.schema["target"]
+        found = {}
+        for r in range(len(table)):
+            d = parse_date(table[spec["date"]].iloc[r], spec["order"])
+            key = "" if spec["series"] is None else str(table[spec["series"]].iloc[r]).strip()
+            if d is None or (spec["series"] is not None and missing(key)):
+                continue
+            rows, by_day = found.setdefault(key, ([], {}))
+            day, y = (d - EPOCH).days, number(table[target].iloc[r])
+            if math.isnan(y):
+                by_day.setdefault(day, r)
+            else:
+                rows.append((day, r, y))
+                by_day[day] = r
+        out = []
+        for key, (rows, by_day) in found.items():
+            rows.sort()
+            if not rows:
+                continue
+            if any(a[0] == b[0] for a, b in zip(rows, rows[1:])):
+                raise ValueError("A forecast needs one row per date in each history.")
+            out.append((key, rows, by_day))
+        return self._on_grid(out) if spec.get("grid") else out
+
+    def _on_grid(self, series):
+        zero = self.forecast.get("fill") == "zero"
+        done = []
+        for key, rows, by_day in series:
+            at = [self._slot(day, rows[0][0]) for day, _, _ in rows]
+            if any(a is None for a in at) or any(b <= a for a, b in zip(at, at[1:])):
+                return series
+            length = at[-1] - at[0] + 1
+            if (length > 200_000) if zero else (length - len(at) > 2 * len(at) + 10):
+                return series
+            full = [rows[0]]
+            for i in range(1, len(rows)):
+                for _ in range(at[i - 1] + 1, at[i]):
+                    day, r, y = full[-1]
+                    full.append((self._add_steps(day, 1), r, 0.0 if zero else y))
+                full.append(rows[i])
+            done.append((key, full, by_day))
+        return done
+
+    def _cells(self, table, key, rows, by_day, p, day, h):
+        spec = self.forecast
+        n = len(rows)
+        at = lambda i: rows[i][2] if 0 <= i < n else math.nan  # noqa: E731
+        show = lambda v: "%.12g" % v if math.isfinite(v) else ""  # noqa: E731
+        base = at(p - h) if spec.get("relative") else 0.0
+        unit = at(p - h) if spec.get("scaled") else 1.0
+        out = [show((at(p - h - o) - base) / unit) for o in spec["offsets"]]
+        for w in spec["windows"]:
+            values = [at(i) for i in range(p - h - w + 1, p - h + 1)]
+            out.append("" if any(math.isnan(v) for v in values) else show((sum(values) / w - base) / unit))
+        out.append(show((at(p - h) - at(p - h - 1)) / unit))
+        origin = rows[p - h][1] if 0 <= p - h < n else None
+        out += ["" if origin is None else table[c].iloc[origin] for c in spec["carried"]]
+        own = by_day.get(day)
+        out += ["" if own is None else table[c].iloc[own] for c in spec.get("known") or []]
+        if spec.get("holidays"):
+            days = HOLIDAYS
+            out.append("1" if day in days else "0")
+            out.append(str(next((k for k in range(30) if day + k in days), 30)))
+        d = EPOCH + timedelta(days=day)
+        parts = {"year": d.year, "month": d.month, "day": d.day, "weekday": d.isoweekday()}
+        out += [str(parts[name[len(spec["date"]) + 2 : -1]]) for name in spec["calendar"]]
+        if spec["series"] is not None:
+            out.append(key)
+        return out
+
+    def _future(self, table):
+        spec, s = self.forecast, self.schema
+        steps = spec.get("steps") or [{"horizon": spec["horizon"], "band": spec.get("band"), "bands": spec.get("bands")}]
+        names = [f["name"] for f in s["features"]]
+        asked = []
+        for key, rows, by_day in self._series(table):
+            if len(rows) < spec["horizon"]:
+                continue
+            for k in range(1, spec["horizon"] + 1):
+                if spec.get("what") and k < spec["horizon"]:
+                    continue
+                i = next(i for i, x in enumerate(steps) if x["horizon"] >= k)
+                h, p = steps[i]["horizon"], len(rows) - 1 + k
+                day = self._add_steps(rows[-1][0], k)
+                asked.append((i, key, rows[-1][0], day, rows[p - h][2], self._cells(table, key, rows, by_day, p, day, h)))
+        if not asked:
+            raise ValueError(f'The history is too short: it takes at least {spec["horizon"]} dated rows.')
+        answers = [None] * len(asked)
+        for i, step in enumerate(steps):
+            mine = [j for j, a in enumerate(asked) if a[0] == i]
+            if not mine:
+                continue
+            x = self.matrix({n: [asked[j][5][c] for j in mine] for c, n in enumerate(names)}, len(mine))
+            if spec.get("steps"):
+                v = self._ask(self.main[i], x)[:, 0]
+                if self.other:
+                    w = step.get("weight", self.m["blend"]["weight"])
+                    v = w * v + (1 - w) * self._ask(self.other[i], x)[:, 0]
+                v = v * step.get("keep", 1)
+            else:
+                v = self.raw(x)[:, 0]
+            for j, value in zip(mine, v):
+                answers[j] = value
+        out = []
+        for (i, key, last, day, base, _), v in zip(asked, answers):
+            row = {} if spec["series"] is None else {spec["series"]: key}
+            when = (EPOCH + timedelta(days=day)).isoformat()
+            if spec.get("what"):
+                row["from"] = (EPOCH + timedelta(days=last)).isoformat()
+                row[spec["date"]] = when
+                if spec["what"] == "direction":
+                    row[f'{s["target"]} will be'] = s["classLabels"][1 if v >= s.get("threshold", 0.5) else 0]
+                    row[f'chance of {s["classLabels"][1]}'] = v
+                else:
+                    row[f'{s["target"]} moves by' + (" (%)" if spec.get("scaled") else "")] = max(0.0, v)
+            else:
+                row[spec["date"]] = when
+                row[s["target"]] = base + v
+                band = (steps[i].get("bands") or {}).get(key) or steps[i].get("band")
+                if band:
+                    row[f'{s["target"]} (low)'] = base + v + band[0]
+                    row[f'{s["target"]} (high)'] = base + v + band[1]
+            out.append(row)
+        return pd.DataFrame(out)
+
+
+# Public holidays the model was told of, as days since 1970-01-01.
+HOLIDAYS = set(__HOLIDAYS__)
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit("Usage: python predict.py new_rows.csv predictions.csv")
+    table = pd.read_csv(sys.argv[1], dtype=str, keep_default_na=False, sep=None, engine="python", encoding="utf-8-sig")
+    answers = Model().predict(table)
+    answers.to_csv(sys.argv[2], index=False)
+    print(f"Wrote {len(answers)} rows to {sys.argv[2]}")
+
+
+if __name__ == "__main__":
+    main()

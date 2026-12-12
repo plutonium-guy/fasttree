@@ -14,6 +14,8 @@ export interface ColumnInfo {
   canBeNumber: boolean;
   /** Set on a column made from a date column: that column's name. */
   derivedFrom?: string;
+  /** Worked out from other columns, not in the file. */
+  made?: boolean;
   /** The column's numbers are written with a decimal comma. */
   decimalComma?: boolean;
 }
@@ -89,6 +91,7 @@ function isRowNumber(name: string, present: string[], whole: boolean, distinct: 
 }
 
 export function detectColumns(t: Table): ColumnInfo[] {
+  const made = new Set((t.made ?? []).map((m) => m.name));
   return t.headers.map((name, c) => {
     const cells = t.columns[c] ?? [];
     const present: string[] = [];
@@ -100,6 +103,7 @@ export function detectColumns(t: Table): ColumnInfo[] {
     const mk = (kind: ColumnKind, reason: string, distinct = distinctText): ColumnInfo => ({
       name, kind, reason, distinct, missing, canBeNumber,
       ...(t.raw?.[name] !== undefined ? { decimalComma: true } : {}),
+      ...(made.has(name) ? { made: true } : {}),
     });
 
     const source = t.derived?.[name];
@@ -115,6 +119,7 @@ export function detectColumns(t: Table): ColumnInfo[] {
 
     const { whole, texts } = profile;
     if (canBeNumber) {
+      if (made.has(name)) return mk('numeric', 'worked out from other columns');
       if (whole && texts.size <= 10) return mk('categorical', 'whole numbers with few distinct values are treated as categories');
       if (isRowNumber(name, present, whole, texts.size, missing)) return mk('skip', 'looks like a row number or ID: it tells rows apart but means nothing on new ones');
       return mk('numeric', 'numbers');

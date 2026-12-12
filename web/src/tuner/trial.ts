@@ -28,6 +28,8 @@ export interface TrialControl {
   onRound?(round: number, value: number): void;
   /** Seed passed to the engine params. Default 42. */
   seed?: number;
+  /** Train exactly this many rounds: no early stop, no pruning. */
+  rounds?: number;
 }
 export interface PreparedData {
   task: Task;
@@ -89,7 +91,8 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
     let bestRound = 0;
     let state: TrialOutcome['state'] = 'done';
     let lastYield = ctl.now();
-    for (let round = 1; round <= MAX_ROUNDS; round++) {
+    const most = ctl.rounds ?? MAX_ROUNDS;
+    for (let round = 1; round <= most; round++) {
       let sum = 0;
       for (const b of boosters) {
         b.update();
@@ -98,13 +101,13 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
       const mean = sum / boosters.length;
       if (!Number.isFinite(mean)) throw new EngineError(`${name} reported a non-finite validation metric at round ${round}.`);
       curve.push(mean);
-      if (mean < value) {
+      if (mean < value || ctl.rounds !== undefined) {
         value = mean;
         bestRound = round;
       }
       ctl.onRound?.(round, mean);
       if (round - bestRound >= EARLY_STOP) break;
-      if (shouldPrune(history, round, mean)) {
+      if (ctl.rounds === undefined && shouldPrune(history, round, mean)) {
         state = 'pruned';
         break;
       }
@@ -112,7 +115,7 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
         await ctl.yieldToEvents();
         lastYield = ctl.now();
       }
-      if (round < MAX_ROUNDS && (ctl.now() >= ctl.deadline || ctl.cancelled())) {
+      if (round < most && (ctl.now() >= ctl.deadline || ctl.cancelled())) {
         state = 'cut';
         break;
       }

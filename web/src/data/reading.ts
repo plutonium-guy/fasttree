@@ -156,11 +156,12 @@ export function writtenCells(t: Table, c: number): string[] {
   return (name !== undefined ? t.raw?.[name] : undefined) ?? t.columns[c] ?? [];
 }
 
-/** Indexes of the columns that were in the file (not made from a date). */
+/** Indexes of the columns that were in the file (not made from a date or by the person). */
 export function fileColumns(t: Table): number[] {
   const out: number[] = [];
+  const made = new Set((t.made ?? []).map((m) => m.name));
   t.headers.forEach((h, i) => {
-    if (t.derived?.[h] === undefined) out.push(i);
+    if (t.derived?.[h] === undefined && !made.has(h)) out.push(i);
   });
   return out;
 }

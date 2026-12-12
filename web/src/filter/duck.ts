@@ -229,3 +229,121 @@ export function parquetToCsv(file: File): Promise<Uint8Array> {
   opening = next.catch(() => undefined);
   return next;
 }
+
+export interface JoinSession {
+  base: string[];
+  other: string[];
+  /** The pair of columns that match best, or null when nothing matches. */
+  suggested: { base: string; other: string } | null;
+  /** How many rows of the first file find something in the second, and whether a row can find several. */
+  look(base: string, other: string): Promise<{ matched: number; total: number; several: boolean }>;
+  /** The first file's rows with the second file's columns added, as CSV bytes. */
+  join(base: string, other: string): Promise<Uint8Array>;
+}
+
+const JOIN_OUT = 'joined.csv';
+
+/**
+ * Opens two files for joining. Every row of the first is kept once; where the second file has
+ * several rows for it, they are summed up: how many, totals and averages of numbers, the latest
+ * date, the most common text.
+ */
+export function openJoin(base: File, other: File): Promise<JoinSession> {
+  const run = async (): Promise<JoinSession> => {
+    const { db, conn } = await getDb();
+    const read = async (file: File, table: string): Promise<string[]> => {
+      const name = `${table}.csv`;
+      await db.dropFile(name).catch(() => null);
+      await db.registerFileHandle(name, file, duckdb.DuckDBDataProtocol.BROWSER_FILEREADER, true);
+      await conn.query(`CREATE OR REPLACE TABLE ${table} AS SELECT * FROM read_csv('${name}', header = true, all_varchar = true)`);
+      await db.dropFile(name).catch(() => null);
+      return (await conn.query(`DESCRIBE ${table}`)).toArray().map((r) => String((r as { column_name: unknown }).column_name));
+    };
+    let names: [string[], string[]];
+    try {
+      names = [await read(base, 'join_a'), await read(other, 'join_b')];
+    } catch (e) {
+      throw new FilterError(`The two files could not be read together. (${message(e)})`);
+    }
+    const [a, b] = names;
+    const keyOf = (side: string, c: string) => `nullif(lower(trim(${side}.${ident(c)})), '')`;
+
+    const look: JoinSession['look'] = async (ka, kb) => {
+      const total = await scalar(conn, 'SELECT count(*)::DOUBLE AS n FROM join_a');
+      const matched = await scalar(conn, `SELECT count(*)::DOUBLE AS n FROM join_a a WHERE ${keyOf('a', ka)} IN (SELECT ${keyOf('b', kb)} FROM join_b b WHERE ${keyOf('b', kb)} IS NOT NULL)`);
+      const most = await scalar(conn, `SELECT coalesce(max(c), 0)::DOUBLE AS n FROM (SELECT count(*) AS c FROM join_b b WHERE ${keyOf('b', kb)} IS NOT NULL GROUP BY ${keyOf('b', kb)})`);
+      return { matched, total, several: most > 1 };
+    };
+
+    // Columns of the same name first, then any pair of columns that look like keys.
+    const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const pairs = a.flatMap((x) => b.filter((y) => plain(x) === plain(y)).map((y) => [x, y] as const));
+    const keyish = (s: string) => /(id|code|key|no|number|name|email)$/i.test(s.trim());
+    if (pairs.length === 0) for (const x of a.filter(keyish).slice(0, 5)) for (const y of b.filter(keyish).slice(0, 5)) pairs.push([x, y]);
+    let suggested: JoinSession['suggested'] = null;
+    let best = 0;
+    for (const [x, y] of pairs.slice(0, 12)) {
+      const found = await look(x, y);
+      // A column that tells the rows of the first file apart makes the better key.
+      const distinct = await scalar(conn, `SELECT count(DISTINCT ${ident(x)})::DOUBLE AS n FROM join_a`);
+      const score = (found.matched / Math.max(1, found.total)) * Math.sqrt(distinct);
+      if (score > best) {
+        best = score;
+        suggested = { base: x, other: y };
+      }
+    }
+
+    return {
+      base: a, other: b, suggested, look,
+      async join(ka, kb) {
+        try {
+          const { several } = await look(ka, kb);
+          const used = new Set(a.map((x) => x.toLowerCase()));
+          const named = (want: string): string => {
+            let name = want;
+            for (let i = 2; used.has(name.toLowerCase()); i++) name = `${want} ${i}`;
+            used.add(name.toLowerCase());
+            return ident(name);
+          };
+          const parts: string[] = [];
+          const outer: string[] = [];
+          const add = (expr: string, want: string, zero = false): void => {
+            const name = named(want);
+            parts.push(`${expr} AS ${name}`);
+            outer.push(zero ? `coalesce(j.${name}, 0) AS ${name}` : `j.${name}`);
+          };
+          if (several) add('count(*)', `rows in ${other.name.replace(/\.[^.]+$/, '')}`, true);
+          for (const c of b) {
+            if (c === kb) continue;
+            const id = `b.${ident(c)}`;
+            if (!several) {
+              add(`any_value(${id})`, c);
+              continue;
+            }
+            const share = (cast: string) => scalar(conn, `SELECT coalesce(count(${cast}) / nullif(count(nullif(trim(${id}), '')), 0), 0)::DOUBLE AS n FROM join_b b`);
+            // `3,5` and `1.234,50` end in a comma and other than three digits: a decimal comma.
+            const comma = (await scalar(conn, `SELECT count(*)::DOUBLE AS n FROM join_b b WHERE regexp_matches(trim(${id}), '^[^a-zA-Z]*,(\\d{1,2}|\\d{4,})$')`)) > 0;
+            const number = numberExpr(c, comma).replaceAll(ident(c), id);
+            if ((await share(number)) >= 0.95) {
+              add(`round(sum(${number}), 6)`, `${c} (total)`);
+              add(`round(avg(${number}), 6)`, `${c} (average)`);
+            } else if ((await share(`try_cast(${id} AS DATE)`)) >= 0.95) add(`max(try_cast(${id} AS DATE))`, `${c} (latest)`);
+            else add(`mode(${id})`, `${c} (most common)`);
+          }
+          const cols = [...a.map((x) => `a.${ident(x)}`), ...outer].join(', ');
+          await conn.query(
+            `COPY (SELECT ${cols} FROM (SELECT *, rowid AS "__at" FROM join_a) a LEFT JOIN (SELECT ${keyOf('b', kb)} AS "__key"${parts.length ? ', ' : ''}${parts.join(', ')} FROM join_b b WHERE ${keyOf('b', kb)} IS NOT NULL GROUP BY 1) j ON ${keyOf('a', ka)} = j."__key" ORDER BY a."__at") TO '${JOIN_OUT}' (FORMAT CSV, HEADER true)`,
+          );
+          const bytes = await db.copyFileToBuffer(JOIN_OUT);
+          await db.dropFile(JOIN_OUT).catch(() => null);
+          return bytes;
+        } catch (e) {
+          throw new FilterError(`The files could not be joined. (${message(e)})`);
+        }
+      },
+    };
+  };
+  const next = opening.then(run, run);
+  opening = next.catch(() => undefined);
+  return next;
+}

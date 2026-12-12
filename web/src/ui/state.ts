@@ -3,15 +3,17 @@
 import type { ColumnSummary } from '../data/describe';
 import type { ColumnInfo, TaskDetection } from '../data/detect';
 import type { Schema } from '../data/encode';
-import { MAX_HORIZON, type ForecastChoice } from '../data/forecast';
+import { MAX_HORIZON, stepWords, type ForecastChoice } from '../data/forecast';
 import type { GroupSummary } from '../data/groups';
 import type { Reading } from '../data/reading';
+import type { DataCheck, Fix } from '../data/checks';
+import { NO_RECIPE, isPlain, type Recipe } from '../data/recipe';
 import type { DataWarning } from '../data/warnings';
 import type { Condition, Joiner } from '../filter/conditions';
 import type { ModelFile } from '../model/modelFile';
-import type { OneAnswer, PredictionResult } from '../model/predict';
+import type { OneAnswer, PredictionResult, WhatIf } from '../model/predict';
 import { snapCut, tableAt } from '../tuner/metrics';
-import { BUDGETS, type Effort } from '../tuner/tune';
+import { BUDGETS, type Attempt, type Effort, type HandSettings } from '../tuner/tune';
 import type { EngineName, Task } from '../types';
 import type { FeatureChoice, Request, Response, TrainedResult } from '../worker/protocol';
 
@@ -50,6 +52,24 @@ export type UiEvent =
   | { type: 'forecastChanged'; change: Partial<ForecastSetup> }
   /** Forecast what follows the data on screen. */
   | { type: 'forecastPressed' }
+  /** The libraries to train. */
+  | { type: 'enginesChosen'; engines: EngineChoice }
+  /** Settings by hand instead of a search. */
+  | { type: 'handChanged'; change: Partial<HandSetup> }
+  /** One click on what was found in the data. */
+  | { type: 'fixPressed'; fix: Fix }
+  /** Rows left out and columns made, as a whole. */
+  | { type: 'recipeChanged'; recipe: Recipe }
+  /** One of the ready suggestions: what to predict and how, in one go. */
+  | { type: 'goalChosen'; goal: GoalChoice }
+  /** See how the answer changes as this column moves. */
+  | { type: 'whatIfAsked'; column: string; values: Record<string, string> }
+  /** Go back to a model trained earlier, or forget it. */
+  | { type: 'runChosen'; id: number }
+  | { type: 'runRemoved'; id: number }
+  | { type: 'tabChosen'; tab: Tab }
+  /** Take back the last choice, or "Start over". */
+  | { type: 'undo' }
   | { type: 'trainPressed' }
   | { type: 'stopPressed' }
   | { type: 'modelFileChosen'; name: string; text: string }
@@ -66,11 +86,60 @@ export type UiEvent =
   | { type: 'dismissError' };
 
 export type FeatureKind = FeatureChoice['kind'];
+export type Tab = 'summary' | 'predict' | 'details';
+export type EngineChoice = 'both' | EngineName;
+export interface HandSetup extends HandSettings { on: boolean }
+export interface GoalChoice { target: string; task: Task | null; forecast: Partial<ForecastSetup> | null }
+
+/** One finished training, kept so that it can be compared and gone back to. */
+export interface Run {
+  id: number;
+  target: string;
+  quality: string;
+  /** What was trained, in a few words. */
+  about: string;
+  results: TrainedResult[];
+  models: ModelFile[];
+  resultTask: Task | null;
+  droppedRows: number;
+  trainedOn: TrainedOn | null;
+  attempts: Attempt[];
+}
+/** Most trainings kept, and most text of models among them (the latest always stays). */
+export const MAX_RUNS = 8;
+const MAX_RUN_TEXT = 60_000_000;
+/** Most attempts listed for one training. */
+const MAX_ATTEMPTS = 400;
+
+/** The choices before one of them was changed. */
+interface Snapshot {
+  /** What was changed, for the button, and what may be taken back together with the next change of the same thing. */
+  label: string;
+  key: string;
+  target: string | null;
+  task: Task | null;
+  also: string[];
+  checked: Record<string, boolean>;
+  kinds: Record<string, FeatureKind>;
+  effort: Effort;
+  balance: boolean;
+  forecast: ForecastSetup;
+  rules: Record<string, 1 | -1>;
+  testBy: string | null;
+  engines: EngineChoice;
+  hand: HandSetup;
+  filter: AppliedFilter | null;
+  recipe: Recipe;
+  current: File | null;
+}
+const MAX_UNDO = 50;
 
 /** The forecasting choices as the person left them; `date` null means the first date column. */
 export interface ForecastSetup { on: boolean; date: string | null; series: string | null; horizon: number;
   /** Columns whose future values will be known when forecasting. Absent in sessions kept by an older version. */
   known?: string[];
+  /** What to forecast: the value itself unless set. */
+  what?: 'direction' | 'swing' | undefined;
   /** A missing date counts as 0. */
   zero?: boolean;
   /** A country whose public holidays the model is told of; '' or absent: none. */
@@ -127,6 +196,12 @@ export interface SavedSession {
   resultTask: Task | null;
   droppedRows: number;
   trainedOn: TrainedOn | null;
+  recipe?: Recipe;
+  engines?: EngineChoice;
+  hand?: HandSetup;
+  runs?: Run[];
+  run?: number | null;
+  attempts?: Attempt[];
 }
 
 /** A one-shot worker job the page waits for. Training is tracked separately in `training`. */
@@ -144,6 +219,8 @@ export interface Training {
   workers: number;
   /** Finishing: what is being done. */
   note: string | null;
+  /** Every attempt finished so far. */
+  attempts: Attempt[];
   /** The phase in which Stop was last pressed, or null. */
   stoppedIn: 'tuning' | 'finishing' | null;
 }
@@ -159,6 +236,10 @@ export interface AppState {
   /** The rows in use: `source`, or the rows a filter kept. */
   current: File | null;
   filter: AppliedFilter | null;
+  /** Rows left out and columns made after reading. */
+  recipe: Recipe;
+  /** What the first look at the file found. */
+  checks: DataCheck[];
   /** Set while a filtered file is being read. */
   pending: { filter: AppliedFilter | null; restore: Restore } | null;
   /** The kind of prediction to keep after the next detection, if it is still possible. */
@@ -188,6 +269,21 @@ export interface AppState {
   fileGroups: { column: string | null; asked: number; waiting: boolean; summary: GroupSummary | null };
   /** The comparison of groups of the rows set aside; `ready` while the worker still holds those rows' answers. */
   groups: { ready: boolean; column: string | null; asked: number; waiting: boolean; summary: GroupSummary | null };
+  engines: EngineChoice;
+  hand: HandSetup;
+  /** Earlier choices, latest last. */
+  past: Snapshot[];
+  /** What "Start over" threw away, until something else is opened. */
+  cleared: SavedSession | null;
+  /** Trainings of this file, latest last, and the one on screen. */
+  runs: Run[];
+  run: number | null;
+  /** The training whose set-aside rows the worker still holds. */
+  groupsRun: number | null;
+  attempts: Attempt[];
+  tab: Tab;
+  /** The last what-if curve; `asked` counts the questions sent. */
+  curve: { column: string | null; asked: number; waiting: boolean; curve: WhatIf | null };
   training: Training | null;
   results: TrainedResult[];
   models: ModelFile[];
@@ -219,6 +315,8 @@ export const initialState: AppState = {
   source: null,
   current: null,
   filter: null,
+  recipe: NO_RECIPE,
+  checks: [],
   pending: null,
   wantTask: null,
   target: null,
@@ -236,6 +334,16 @@ export const initialState: AppState = {
   testBy: null,
   fileGroups: { column: null, asked: 0, waiting: false, summary: null },
   groups: { ready: false, column: null, asked: 0, waiting: false, summary: null },
+  engines: 'both',
+  hand: { on: false, depth: 6, rate: 0.1, rounds: 200 },
+  past: [],
+  cleared: null,
+  runs: [],
+  run: null,
+  groupsRun: null,
+  attempts: [],
+  tab: 'summary',
+  curve: { column: null, asked: 0, waiting: false, curve: null },
   training: null,
   results: [],
   models: [],
@@ -324,7 +432,7 @@ export function forecastChoice(s: AppState): ForecastChoice | null {
   const series = s.forecast.series !== null && seriesOptions(s).includes(s.forecast.series) ? s.forecast.series : null;
   const known = knownOptions(s, date, series).filter((name) => (s.forecast.known ?? []).includes(name));
   return {
-    date, series, horizon: s.forecast.horizon, ...(known.length > 0 ? { known } : {}),
+    date, series, horizon: s.forecast.horizon, ...(s.forecast.what ? { what: s.forecast.what } : {}), ...(known.length > 0 ? { known } : {}),
     ...(s.forecast.zero ? { fill: 'zero' as const } : {}), ...(s.forecast.holidays ? { holidays: s.forecast.holidays } : {}),
   };
 }
@@ -387,11 +495,16 @@ export function featureChoices(s: AppState): FeatureChoice[] {
     .map((c) => ({ name: c.name, kind: featureKind(s, c) }));
 }
 
+/** Settings by hand that the libraries take. */
+export const handOk = (h: HandSetup): boolean =>
+  Number.isInteger(h.depth) && h.depth >= 1 && h.depth <= 12 && h.rate > 0 && h.rate <= 1 && Number.isInteger(h.rounds) && h.rounds >= 1 && h.rounds <= 2000;
+
 export function canTrain(s: AppState): boolean {
   return (
     s.csv !== null &&
     s.busy === null &&
     s.training === null &&
+    (!s.hand.on || handOk(s.hand)) &&
     s.target !== null &&
     s.task !== null &&
     taskOptions(s).includes(s.task) &&
@@ -439,12 +552,12 @@ export function progressView(s: AppState): ProgressView | null {
   const t = s.training;
   if (!t) return null;
   let percent: number | null = null;
-  if (t.phase === 'tuning') percent = Math.min(1, Math.max(0, 1 - t.msLeft / BUDGET_MS[t.effort]));
+  if (t.phase === 'tuning' && !s.hand.on) percent = Math.min(1, Math.max(0, 1 - t.msLeft / BUDGET_MS[t.effort]));
   else if (t.phase === 'starting') percent = 0;
   let label: string;
   if (t.stoppedIn !== null) label = 'Stopping…';
   else if (t.phase === 'finishing') label = 'Finishing';
-  else label = `${Math.round((percent ?? 0) * 100)}%`;
+  else label = percent === null ? '' : `${Math.round(percent * 100)}%`;
   return {
     percent,
     label,
@@ -502,9 +615,9 @@ function onResponse(s: AppState, r: Response): AppState {
       const checked: Record<string, boolean> = {};
       for (const c of r.columns) checked[c.name] = c.kind !== 'skip';
       const csv = { headers: r.headers, rows: r.rows, columns: r.columns, warning: r.warning, preview: r.preview, reading: r.reading };
-      const base = { ...s, busy: null, csv, target: null, detecting: 0, detection: null, warnings: [], task: null, wantTask: null, pending: null };
+      const base = { ...s, busy: null, csv, checks: r.checks ?? [], target: null, detecting: 0, detection: null, warnings: [], task: null, wantTask: null, pending: null };
       const p = s.pending;
-      if (!p) return { ...base, checked, kinds: {}, also: [], forecast: initialState.forecast, rules: {}, groups: initialState.groups };
+      if (!p) return { ...base, checked, kinds: {}, also: [], forecast: initialState.forecast, rules: {}, groups: initialState.groups, past: [], cleared: null };
       // A filtered version of the same file: put the person's choices back where they still fit.
       const kinds: Record<string, FeatureKind> = {};
       for (const c of r.columns) {
@@ -519,6 +632,7 @@ function onResponse(s: AppState, r: Response): AppState {
         filter: p.filter,
         // The worker read the rows afresh and no longer holds the answers for the rows set aside.
         groups: initialState.groups,
+        groupsRun: null,
         checked,
         kinds,
         also: target === null ? [] : p.restore.also.filter((name) => r.headers.includes(name)),
@@ -551,12 +665,13 @@ function onResponse(s: AppState, r: Response): AppState {
           workers: p.workers ?? 1,
           note: p.note ?? null,
           best,
+          attempts: p.finished ? [...s.training.attempts, ...p.finished].slice(-MAX_ATTEMPTS) : s.training.attempts,
         },
       };
     }
     case 'trained': {
       const stopped = r.stoppedEarly === true;
-      return {
+      const next: AppState = {
         ...s,
         training: null,
         results: r.results,
@@ -569,10 +684,22 @@ function onResponse(s: AppState, r: Response): AppState {
         versions: { ...s.versions, ...Object.fromEntries(r.results.map((x) => [x.engine, x.version])) },
         useLoaded: false,
         notice: stopped ? 'Training was stopped early. These are the best models found so far.' : null,
+        attempts: s.training?.attempts ?? [],
+        tab: 'summary',
       };
+      const id = 1 + Math.max(0, ...s.runs.map((x) => x.id));
+      const run: Run = {
+        id, target: next.models[0]?.schema.target ?? s.target ?? '', quality: qualitySentence(next) ?? '', about: aboutRun(s, r.models[0]), results: next.results, models: next.models,
+        resultTask: next.resultTask, droppedRows: next.droppedRows, trainedOn: next.trainedOn, attempts: next.attempts,
+      };
+      return { ...next, runs: keptRuns([...s.runs, run]), run: id, groupsRun: next.groups.ready ? id : null };
     }
-    case 'cancelled':
-      return { ...s, training: null, notice: 'Training was stopped. No model was kept.' };
+    case 'cancelled': {
+      const back = withRun({ ...s, training: null }, s.run);
+      return { ...back, notice: back.results.length > 0 ? 'Training was stopped. The model from before is back in use.' : 'Training was stopped. No model was kept.' };
+    }
+    case 'whatIfDone':
+      return r.id === s.curve.asked ? { ...s, curve: { ...s.curve, waiting: false, curve: r.curve } } : s;
     case 'modelLoaded':
       return {
         ...s,
@@ -589,10 +716,12 @@ function onResponse(s: AppState, r: Response): AppState {
         useLoaded: true,
         prediction: null,
         one: { ...s.one, waiting: false, answer: null },
+        curve: noCurve(s),
+        tab: 'predict',
       };
     case 'predicted':
       // A new file: what was compared on the last one is gone.
-      return { ...s, busy: null, prediction: r.result, fileGroups: { ...initialState.fileGroups, asked: s.fileGroups.asked + 1 } };
+      return { ...s, tab: 'predict', busy: null, prediction: r.result, fileGroups: { ...initialState.fileGroups, asked: s.fileGroups.asked + 1 } };
     case 'described':
       return r.id === s.look.asked ? { ...s, look: { ...s.look, summary: r.summary } } : s;
     case 'compared':
@@ -607,9 +736,11 @@ function onResponse(s: AppState, r: Response): AppState {
         const error = RELOAD.test(r.message) ? r.message : `${r.message} Everything was cleared, so please load your CSV file again.`;
         return { ...initialState, effort: s.effort, versions: s.versions, error };
       }
-      if (r.aside) return { ...s, one: { ...s.one, waiting: false }, groups: { ...s.groups, waiting: false }, fileGroups: { ...s.fileGroups, waiting: false }, error: r.message };
+      if (r.aside) return { ...s, curve: { ...s.curve, waiting: false }, one: { ...s.one, waiting: false }, groups: { ...s.groups, waiting: false }, fileGroups: { ...s.fileGroups, waiting: false }, error: r.message };
+      // A training that failed leaves the model from before in use.
+      const base = s.training ? withRun({ ...s, training: null }, s.run) : s;
       return {
-        ...s,
+        ...base,
         busy: null,
         detecting: s.busy === null && s.training === null ? Math.max(0, s.detecting - 1) : s.detecting,
         training: null,
@@ -660,6 +791,15 @@ function onUi(state: AppState, e: UiEvent): AppState {
         droppedRows: 0,
         trainedOn: null,
         previous: null,
+        recipe: NO_RECIPE,
+        checks: [],
+        runs: [],
+        run: null,
+        groupsRun: null,
+        attempts: [],
+        past: [],
+        cleared: null,
+        curve: noCurve(s),
         one: { ...s.one, waiting: false, answer: null },
         look: { ...s.look, column: null, summary: null },
         notice: null,
@@ -675,13 +815,62 @@ function onUi(state: AppState, e: UiEvent): AppState {
         ...s,
         busy: 'csv',
         current: e.file,
-        pending: { filter: e.filter, restore: { target: s.target, task: s.task, also: s.also, checked: s.checked, kinds: s.kinds } },
+        pending: { filter: e.filter, restore: restoreOf(s) },
         // The model trained on the earlier rows stays usable; the page says which rows it saw.
         notice: null,
         error: null,
         // Read the kept rows the way the whole file was read, even where fewer rows leave it unclear.
-        outbox: [{ type: 'loadCsv', file: e.file, hints: s.csv.reading }],
+        outbox: [{ type: 'loadCsv', file: e.file, hints: s.csv.reading, ...recipeOf(s.recipe) }],
       };
+    case 'fixPressed':
+      switch (e.fix.do) {
+        case 'dedupe': return onUi(s, { type: 'recipeChanged', recipe: { ...s.recipe, dedupe: true } });
+        case 'outliers': return onUi(s, { type: 'recipeChanged', recipe: { ...s.recipe, outliers: [...new Set([...s.recipe.outliers, e.fix.column])] } });
+        case 'leaveOut': return onUi(s, { type: 'featureToggled', name: e.fix.column, checked: false });
+        case 'make': {
+          const have = new Set(s.recipe.made.map((m) => m.name));
+          return onUi(s, { type: 'recipeChanged', recipe: { ...s.recipe, made: [...s.recipe.made, ...e.fix.made.filter((m) => !have.has(m.name))] } });
+        }
+      }
+    // eslint-disable-next-line no-fallthrough
+    case 'recipeChanged':
+      if (!s.csv || s.current === null || s.busy !== null || s.training !== null) return s;
+      return {
+        ...s, busy: 'csv', recipe: e.recipe, pending: { filter: s.filter, restore: restoreOf(s) }, notice: null, error: null,
+        outbox: [{ type: 'loadCsv', file: s.current, hints: s.csv.reading, ...recipeOf(e.recipe) }],
+      };
+    case 'goalChosen': {
+      if (!s.csv || s.training !== null || s.busy !== null || !s.csv.headers.includes(e.goal.target)) return s;
+      const g = e.goal;
+      return {
+        ...onUi(s, { type: 'targetChosen', target: g.target }),
+        wantTask: g.task,
+        forecast: g.forecast ? { ...initialState.forecast, ...g.forecast, on: true } : { ...s.forecast, on: false },
+      };
+    }
+    case 'enginesChosen':
+      return s.training !== null ? s : { ...s, engines: e.engines };
+    case 'handChanged':
+      return s.training !== null ? s : { ...s, hand: { ...s.hand, ...e.change } };
+    case 'tabChosen':
+      return { ...s, tab: e.tab };
+    case 'whatIfAsked': {
+      if (!canPredict(s) || activeSchema(s)?.forecast) return s;
+      const asked = s.curve.asked + 1;
+      return {
+        ...s, curve: { column: e.column, asked, waiting: true, curve: s.curve.column === e.column ? s.curve.curve : null },
+        outbox: [{ type: 'whatIf', modelIndex: s.useLoaded ? 'loaded' : 0, column: e.column, values: e.values, id: asked }],
+      };
+    }
+    case 'runChosen':
+      if (s.busy !== null || s.training !== null || !s.runs.some((r) => r.id === e.id)) return s;
+      return withRun({ ...s, useLoaded: false, notice: null }, e.id);
+    case 'runRemoved': {
+      if (s.busy !== null || s.training !== null || s.run === e.id) return s;
+      return { ...s, runs: s.runs.filter((r) => r.id !== e.id) };
+    }
+    case 'undo':
+      return undo(s);
     case 'targetChosen':
       if (!s.csv || s.training !== null || !s.csv.headers.includes(e.target)) return s;
       return {
@@ -781,7 +970,8 @@ function onUi(state: AppState, e: UiEvent): AppState {
       const stale = s.useLoaded ? {} : { prediction: null, one: { asked: s.one.asked + 1, waiting: false, answer: null } };
       // Who is given which answer changes with the cut-off: the comparison of groups is out of date.
       const groups = { ...s.groups, asked: s.groups.asked + 1, waiting: false, column: null, summary: null };
-      return { ...s, models, ...stale, groups, outbox: [{ type: 'restoreModels', models }] };
+      const runs = s.runs.map((r) => (r.id === s.run ? { ...r, models } : r));
+      return { ...s, models, runs, curve: noCurve(s), ...stale, groups, outbox: [{ type: 'restoreModels', models }] };
     }
     case 'trainPressed': {
       const task = trainingTask(s);
@@ -793,7 +983,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         ...s,
         training: {
           effort: s.effort,
-          task,
+          task: forecast?.what === 'direction' ? 'binary' : task,
           phase: 'starting',
           trial: 0,
           engine: null,
@@ -801,6 +991,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
           msLeft: BUDGET_MS[s.effort],
           workers: 1,
           note: null,
+          attempts: [],
           stoppedIn: null,
         },
         results: [],
@@ -810,16 +1001,20 @@ function onUi(state: AppState, e: UiEvent): AppState {
         previous: previousOf(s),
         trainedOn: null,
         one: { ...s.one, waiting: false, answer: null },
+        curve: noCurve(s),
         groups: { ...initialState.groups, asked: s.groups.asked },
+        groupsRun: null,
         notice: null,
         prediction: null,
         error: null,
         outbox: [{
-          type: 'train', target: s.target, task, features: featureChoices(s), effort: s.effort,
+          type: 'train', target: s.target, task: forecast?.what === 'direction' ? 'binary' : task, features: featureChoices(s), effort: s.effort,
           ...(s.balance && task !== 'regression' ? { balance: true } : {}),
           ...(also.length > 0 ? { labelColumns: [s.target, ...also] } : {}),
           ...(forecast ? { forecast } : {}),
           ...(Object.keys(rules).length > 0 ? { monotone: rules } : {}),
+          ...(s.engines !== 'both' ? { engines: [s.engines] } : {}),
+          ...(s.hand.on ? { hand: { depth: s.hand.depth, rate: s.hand.rate, rounds: s.hand.rounds } } : {}),
           ...(testByChosen(s) !== null ? { testBy: testByChosen(s)! } : {}),
         }],
       };
@@ -837,7 +1032,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
       return { ...s, error: 'That file could not be read.' };
     case 'useTrainedModel':
       if (!canUseTrainedModel(s)) return s;
-      return { ...s, useLoaded: false, prediction: null, one: { ...s.one, waiting: false, answer: null } };
+      return { ...s, useLoaded: false, prediction: null, curve: noCurve(s), one: { ...s.one, waiting: false, answer: null } };
     case 'predictFileChosen':
       if (!canPredict(s)) return s;
       // A forecasting model takes a history, not rows to fill in.
@@ -881,19 +1076,110 @@ function onUi(state: AppState, e: UiEvent): AppState {
         resultTask: v.resultTask,
         droppedRows: v.droppedRows,
         trainedOn: v.trainedOn,
+        recipe: v.recipe ?? NO_RECIPE,
+        engines: v.engines ?? 'both',
+        hand: v.hand ?? initialState.hand,
+        runs: v.runs ?? [],
+        run: v.run ?? null,
+        attempts: v.attempts ?? [],
+        cleared: null,
         versions: { ...s.versions, ...Object.fromEntries(v.results.map((x) => [x.engine, x.version])) },
         outbox: [
-          { type: 'loadCsv', file: v.current, hints: v.reading },
+          { type: 'loadCsv', file: v.current, hints: v.reading, ...recipeOf(v.recipe ?? NO_RECIPE) },
           ...(v.models.length > 0 ? [{ type: 'restoreModels' as const, models: v.models }] : []),
         ],
       };
     }
     case 'startOver':
       if (s.busy !== null || s.training !== null) return s;
-      return { ...initialState, effort: s.effort, versions: s.versions, loadedModel: s.loadedModel, useLoaded: s.loadedModel !== null, outbox: [{ type: 'restoreModels', models: [] }] };
+      return { ...initialState, effort: s.effort, versions: s.versions, loadedModel: s.loadedModel, useLoaded: s.loadedModel !== null, cleared: sessionToSave(s), outbox: [{ type: 'restoreModels', models: [] }] };
     case 'dismissError':
       return { ...s, error: null };
   }
+}
+
+const recipeOf = (recipe: Recipe): { recipe?: Recipe } => (isPlain(recipe) ? {} : { recipe });
+const restoreOf = (s: AppState): Restore => ({ target: s.target, task: s.task, also: s.also, checked: s.checked, kinds: s.kinds });
+const noCurve = (s: AppState): AppState['curve'] => ({ column: null, asked: s.curve.asked + 1, waiting: false, curve: null });
+
+/** Puts an earlier training on screen and in the worker; without one, the state as it is. */
+function withRun(s: AppState, id: number | null): AppState {
+  const r = s.runs.find((x) => x.id === id);
+  if (!r) return s;
+  return {
+    ...s, run: r.id, results: r.results, models: r.models, resultTask: r.resultTask, droppedRows: r.droppedRows, trainedOn: r.trainedOn, attempts: r.attempts,
+    previous: null, prediction: null, curve: noCurve(s), one: { asked: s.one.asked + 1, waiting: false, answer: null },
+    groups: { ...initialState.groups, asked: s.groups.asked + 1, ready: s.groupsRun === r.id },
+    outbox: [{ type: 'restoreModels', models: r.models }],
+  };
+}
+
+/** The latest runs, as many as there is room for. */
+function keptRuns(runs: Run[]): Run[] {
+  const out: Run[] = [];
+  let text = 0;
+  for (const r of [...runs].reverse()) {
+    text += r.models.reduce((n, m) => n + m.nativeModel.length + (m.blend?.nativeModel.length ?? 0), 0);
+    if (out.length > 0 && (out.length >= MAX_RUNS || text > MAX_RUN_TEXT)) break;
+    out.unshift(r);
+  }
+  return out;
+}
+
+/** What a training was, in a few words: its columns, rows filter, time and libraries. */
+function aboutRun(s: AppState, m: ModelFile | undefined): string {
+  const f = m?.schema.forecast;
+  const columns = featureChoices(s).length;
+  const how = f ? (f.what === 'direction' ? 'up or down' : f.what === 'swing' ? 'size of the move' : 'forecast') + `, ${f.horizon} ahead` : `${columns} ${columns === 1 ? 'column' : 'columns'}`;
+  const search = s.hand.on ? `by hand (depth ${s.hand.depth}, rate ${s.hand.rate}, ${s.hand.rounds} rounds)` : { quick: 'quick search', balanced: 'balanced search', thorough: 'thorough search' }[s.effort];
+  return [how, search, ...(s.engines === 'both' ? [] : [`${ENGINE_NAMES[s.engines]} only`]), ...(s.filter ? [`where ${s.filter.summary}`] : [])].join(', ');
+}
+
+const UNDO_LABELS: Partial<Record<UiEvent['type'], string>> = {
+  targetChosen: 'the column to predict', goalChosen: 'the suggestion', taskChosen: 'the kind of prediction', wayChosen: 'the kind of prediction',
+  featureToggled: 'the columns', kindChosen: 'the columns', effortChosen: 'the search time', ruleChosen: 'the rules', testByChosen: 'the rows for checking',
+  forecastChanged: 'the forecast', balanceToggled: 'rare answers', alsoToggled: 'the other columns to predict', enginesChosen: 'the libraries', handChanged: 'the settings',
+  filterApplied: 'the row filter', recipeChanged: 'the data', fixPressed: 'the data',
+};
+
+function snapshotOf(s: AppState, label: string, key: string): Snapshot {
+  const { target, task, also, checked, kinds, effort, balance, forecast, rules, testBy, engines, hand, filter, recipe, current } = s;
+  return { label, key, target, task, also, checked, kinds, effort, balance, forecast, rules, testBy, engines, hand, filter, recipe, current };
+}
+
+/** What the next undo takes back, or null. */
+export function undoLabel(s: AppState): string | null {
+  if (s.training !== null || s.busy !== null) return null;
+  if (s.csv === null) return s.cleared ? 'Start over' : null;
+  return s.past.at(-1)?.label ?? null;
+}
+
+function undo(s: AppState): AppState {
+  if (undoLabel(s) === null) return s;
+  if (s.csv === null) return onUi({ ...s, cleared: null }, { type: 'sessionRestored', saved: s.cleared! });
+  const { label: _label, key: _key, filter, recipe, current, target, task, ...choices } = s.past.at(-1)!;
+  const base: AppState = { ...s, ...choices, past: s.past.slice(0, -1), error: null };
+  if (current !== s.current || recipe !== s.recipe) {
+    return {
+      ...base, busy: 'csv', current, recipe, notice: null, pending: { filter, restore: { target, task, also: choices.also, checked: choices.checked, kinds: choices.kinds } },
+      outbox: [{ type: 'loadCsv', file: current!, hints: s.csv.reading, ...recipeOf(recipe) }],
+    };
+  }
+  if (target === s.target) return { ...base, task };
+  if (target === null) return { ...base, target, task: null, detection: null, warnings: [] };
+  return { ...base, target, task: null, wantTask: task, detection: null, warnings: [], detecting: s.detecting + 1, outbox: [{ type: 'detectTask', target }] };
+}
+
+/** Runs one event, and remembers the choices before it when it changed any. */
+function remembering(s: AppState, e: UiEvent): AppState {
+  const next = onUi(s, e);
+  const label = UNDO_LABELS[e.type];
+  if (!label || next === s || s.csv === null) return next;
+  // Typing a number changes it key by key: that is one change.
+  const typed = e.type === 'forecastChanged' || e.type === 'handChanged' ? `${e.type}:${Object.keys(e.change).join()}` : '';
+  const typing = typed !== '' && /horizon|depth|rate|rounds/.test(typed);
+  if (typing && s.past.at(-1)?.key === typed) return next;
+  return { ...next, past: [...s.past, snapshotOf(s, label, typed)].slice(-MAX_UNDO) };
 }
 
 export function reduce(state: AppState, event: Response | UiEvent): AppState {
@@ -909,10 +1195,11 @@ export function reduce(state: AppState, event: Response | UiEvent): AppState {
     case 'predictedOne':
     case 'compared':
     case 'described':
+    case 'whatIfDone':
     case 'error':
       return onResponse(s, event);
     default:
-      return onUi(s, event);
+      return remembering(s, event);
   }
 }
 
@@ -938,6 +1225,14 @@ export function qualitySentence(s: AppState): string | null {
   const target = s.models[0]?.schema.target ?? s.target ?? 'the column';
   if (r.check?.kind === 'backtest') {
     return `Forecasting “${target}” ${r.check.ahead} ahead, on the latest part of the history it had not seen, it was off by about ${plainNumber(r.check.mae)} on average.`;
+  }
+  const f = s.models[0]?.schema.forecast;
+  if (f?.what) {
+    const ahead = stepWords(f.step, f.horizon);
+    if (f.what === 'direction') {
+      return r.scores.accuracy === undefined ? null : `On the latest dates it had not seen, it said rightly whether “${target}” would be higher ${ahead} later ${(r.scores.accuracy * 100).toLocaleString('en-US', { maximumFractionDigits: 1 })}% of the time.`;
+    }
+    return r.scores.mae === undefined ? null : `On the latest dates it had not seen, its guess of how far “${target}” would move in ${ahead} was off by about ${plainNumber(r.scores.mae)}${f.scaled ? ' percentage points' : ''} on average.`;
   }
   if (s.resultTask === 'regression') {
     return r.scores.mae === undefined
@@ -987,6 +1282,7 @@ export function sessionToSave(s: AppState): SavedSession | null {
     fileName: s.fileName, source: s.source, current: s.current, filter: s.filter, reading: s.csv.reading,
     target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort, balance: s.balance, also: s.also, forecast: s.forecast, testBy: s.testBy, rules: s.rules,
     results: s.results, models: s.models, resultTask: s.resultTask, droppedRows: s.droppedRows, trainedOn: s.trainedOn,
+    recipe: s.recipe, engines: s.engines, hand: s.hand, runs: s.runs, run: s.run, attempts: s.attempts,
   };
 }
 

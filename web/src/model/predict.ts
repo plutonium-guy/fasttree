@@ -1,5 +1,6 @@
 import Papa from 'papaparse';
 import type { Table } from '../data/csv';
+import { applyMade, madeCell } from '../data/recipe';
 import { isMissing } from '../data/detect';
 import { DataError, encodeFeatures, encodeTraining } from '../data/encode';
 import { driftOf, type Drift } from '../data/drift';
@@ -54,6 +55,8 @@ export interface ForecastView {
   blind: number;
   /** Missing dates were counted as 0, not filled with the value before. */
   zero?: boolean;
+  /** A forecast of the direction or of how far the value moves: one answer per series, for the last date. */
+  outlook?: { what: 'direction' | 'swing'; percent: boolean; answers: { name: string | null; now: string; level: number; when: string; answer: string; chance: number | null; size: number | null }[] };
   series: { name: string | null; history: { when: string; value: number }[]; next: { when: string; value: number; low: number | null; high: number | null }[] }[];
 }
 
@@ -161,19 +164,72 @@ function reasonsCell(s: Schema, amounts: number[]): string {
     .join('; ');
 }
 
+/** Rows of typed values as a table of the model's columns; the ones worked out from others are worked out here. */
+function typedRows(s: Schema, rows: Record<string, string>[], cellOf: (v: Record<string, string>, name: string) => string): Table {
+  const made = new Map((s.made ?? []).map((m) => [m.name, m]));
+  const value = (v: Record<string, string>, name: string): string => {
+    const m = v[name] === undefined ? made.get(name) : undefined;
+    return m ? madeCell(m, value(v, m.a), 'b' in m ? value(v, m.b) : '') : cellOf(v, name);
+  };
+  return { headers: s.features.map((f) => f.name), columns: s.features.map((f) => rows.map((v) => value(v, f.name))), rows: rows.length };
+}
+
+/** How the answer changes when one column moves and the rest of a row stays as it is. */
+export interface WhatIf {
+  column: string;
+  numeric: boolean;
+  /** The values tried: numbers along a line, or every category. */
+  at: string[];
+  /** Per answer (one for a number and for two answers: the chance of the second), its value at each of `at`. */
+  lines: { label: string; values: number[] }[];
+  /** The row's own value. */
+  now: string;
+}
+const WHATIF_STEPS = 48;
+const WHATIF_CATEGORIES = 30;
+
+/** `range`: the smallest and largest value of a number column, where known. */
+export function whatIf(engine: Engine, m: ModelFile, values: Record<string, string>, column: string, range: [number, number] | null): WhatIf | null {
+  const s = m.schema;
+  const f = s.features.find((x) => x.name === column);
+  const from = (s.made ?? []).some((x) => x.a === column || ('b' in x && x.b === column));
+  if (s.forecast || (!f && !from)) return null;
+  const numeric = f ? f.kind === 'numeric' : true;
+  let at: string[];
+  if (numeric) {
+    const edges = f?.seen?.edges ?? [];
+    const lo = range?.[0] ?? edges[0];
+    const hi = range?.[1] ?? edges[edges.length - 1];
+    if (lo === undefined || hi === undefined || !(hi > lo)) return null;
+    const own = Number(fromDecimalComma(values[column] ?? ''));
+    const [a, b] = Number.isFinite(own) && (values[column] ?? '').trim() !== '' ? [Math.min(lo, own), Math.max(hi, own)] : [lo, hi];
+    at = Array.from({ length: WHATIF_STEPS + 1 }, (_, i) => String(Number((a + ((b - a) * i) / WHATIF_STEPS).toPrecision(6))));
+  } else at = (f!.categories ?? []).slice(0, WHATIF_CATEGORIES);
+  if (at.length === 0) return null;
+  const comma = new Set(s.reading?.decimalComma ?? []);
+  const t = typedRows(s, at.map((v) => ({ ...values, [column]: v })), (v, name) => (comma.has(name) && name !== column ? fromDecimalComma(v[name] ?? '') : (v[name] ?? '')));
+  const { raw, expected } = run(engine, m, encodeFeatures(t, s), false);
+  const labels = s.task === 'regression' ? [s.target] : s.task === 'binary' ? [s.classLabels[1] ?? ''] : labelNames(s);
+  return {
+    column, numeric, at, now: (values[column] ?? '').trim(),
+    lines: labels.map((label, k) => ({ label, values: at.map((_, r) => raw[r * expected + k]!) })),
+  };
+}
+
 /** Predicts one row given as text per feature name; a feature left out counts as empty. */
 export function predictOne(engine: Engine, m: ModelFile, values: Record<string, string>): OneAnswer {
   const s = m.schema;
   // Typed numbers are read the way the training column was written.
   const comma = new Set(s.reading?.decimalComma ?? []);
-  const cellOf = (name: string) => (comma.has(name) ? fromDecimalComma(values[name] ?? '') : (values[name] ?? ''));
-  const t: Table = { headers: s.features.map((f) => f.name), columns: s.features.map((f) => [cellOf(f.name)]), rows: 1 };
+  const cellOf = (v: Record<string, string>, name: string) => (comma.has(name) ? fromDecimalComma(v[name] ?? '') : (v[name] ?? ''));
+  const t = typedRows(s, [values], cellOf);
+  const made = new Set((s.made ?? []).map((x) => x.name));
   const enc = encodeFeatures(t, s);
   const { raw, contrib, expected } = run(engine, m, enc, true);
   const cls = predictedClass(s, raw, 0, expected);
   const amounts = amountsOf(s, contrib!, 0, enc.cols, expected, cls);
   const reasons: Reason[] = s.features
-    .map((f, i) => ({ name: f.name, value: (values[f.name] ?? '').trim(), amount: amounts[i] ?? 0 }))
+    .map((f, i) => ({ name: f.name, value: (values[f.name] ?? (made.has(f.name) ? t.columns[i]![0]! : '')).trim(), amount: amounts[i] ?? 0 }))
     .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
   const unusable = s.features
     .filter((f, i) => (values[f.name] ?? '').trim() !== '' && Number.isNaN(enc.x[i]!) && !isMissing(values[f.name] ?? ''))
@@ -212,6 +268,7 @@ function truthOf(t: Table, s: Schema, raw: Float64Array, expected: number): Trut
 
 export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { reasons?: boolean; onTruth?: (truth: Truth | null) => void } = {}): PredictionResult {
   const s = m.schema;
+  applyMade(t, s.made);
   const enc = encodeFeatures(t, s);
   const { raw, contrib, expected } = run(engine, m, enc, opts.reasons === true);
   const drift = driftOf(s, enc);
@@ -299,11 +356,50 @@ function stepTexts(text: string, steps: number, listed: boolean): string[] {
   return listed ? modelList(text, steps) : [text];
 }
 
+/** Whether each history will be higher, or how far it will move, by the last date looked ahead to. */
+function outlook(engine: Engine, m: ModelFile, t: Table): PredictionResult {
+  const s = m.schema;
+  const spec = s.forecast!;
+  const { tables, futures, series, dropped, gaps, filled, short } = futureRows(t, s);
+  const enc = encodeFeatures(tables[0]!, s);
+  const { raw } = run(engine, m, enc, false);
+  const like = historyRows(t, s);
+  const drift = like && like.rows > 0 ? driftOf(s, encodeFeatures(like, s)) : null;
+  const several = spec.series !== null;
+  const last = futures.filter((f) => f.k === spec.horizon);
+  const answers = last.map((f) => {
+    const own = series.find((x) => x.key === f.series)!;
+    const v = raw[f.row]!;
+    const up = v >= thresholdOf(s);
+    return {
+      name: several ? f.series : null, now: isoDate(own.days[own.days.length - 1]!), level: own.y[own.y.length - 1]!, when: isoDate(f.day),
+      answer: spec.what === 'direction' ? (s.classLabels[up ? 1 : 0] ?? '') : formatValue(Math.max(0, v)),
+      chance: spec.what === 'direction' ? v : null, size: spec.what === 'swing' ? Math.max(0, v) : null,
+    };
+  });
+  const unit = spec.scaled ? ' (%)' : '';
+  const added = spec.what === 'direction' ? [`${s.target} will be`, `chance of ${s.classLabels[1] ?? ''}`] : [`${s.target} moves by${unit}`];
+  const fields = [...(several ? [spec.series!] : []), 'from', spec.date, ...added];
+  const data = answers.map((a) => [...(several ? [a.name ?? ''] : []), a.now, a.when, a.answer, ...(a.chance === null ? [] : [formatProbability(a.chance)])]);
+  return {
+    csv: Papa.unparse({ fields, data }, { delimiter: ',', newline: '\n', header: true }),
+    added, rows: answers.length, unseenCategories: enc.unseenCategories, unparsedNumbers: 0, probabilityOf: null,
+    forecast: {
+      target: s.target, ahead: stepWords(spec.step, spec.horizon), seriesCount: answers.length, dropped, gaps, filled, short,
+      known: spec.known ?? [], blind: last.filter((f) => f.blind).length, series: [], ...(spec.fill === 'zero' ? { zero: true } : {}),
+      outlook: { what: spec.what!, percent: spec.scaled === true, answers },
+    },
+    ...(drift ? { drift } : {}),
+  };
+}
+
 /** The moments after the end of the history in `t`, per series: a CSV of them, and what to draw. */
 export function forecastNext(engine: Engine, m: ModelFile, t: Table): PredictionResult {
   const s = m.schema;
   const spec = s.forecast;
   if (!spec) throw new DataError('This model does not forecast.');
+  applyMade(t, s.made);
+  if (spec.what) return outlook(engine, m, t);
   const steps = stepsOf(spec);
   const listed = spec.steps !== undefined && spec.steps.length > 0;
   const { tables, futures, series, dropped, gaps, filled, short } = futureRows(t, s);

@@ -1,6 +1,7 @@
 import Papa from 'papaparse';
 import { parseNumber } from './detect';
 import { applyReading, type Reading } from './reading';
+import type { Made } from './recipe';
 
 export interface Table {
   headers: string[];
@@ -12,6 +13,8 @@ export interface Table {
   raw?: Record<string, string[]>;
   /** Columns made from a date column: their name -> the date column's name. */
   derived?: Record<string, string>;
+  /** Columns worked out from others by the person's choice (see data/recipe.ts). */
+  made?: Made[];
 }
 
 export class CsvError extends Error {

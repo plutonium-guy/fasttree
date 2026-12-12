@@ -11,7 +11,16 @@ import { prepareData, runTrial, type PreparedData, type TrialOutcome } from './t
 
 export const BUDGETS = { quick: 30_000, balanced: 120_000, thorough: 600_000 } as const;
 export type Effort = keyof typeof BUDGETS;
-export interface TuneProgress { phase: 'tuning' | 'finishing'; trial: number;
+/** Settings tried once, with how they did. */
+export interface Attempt { n: number; engine: EngineName; params: Params; value: number; rounds: number;
+  /** `done`: ran to its end; `pruned`: given up early as hopeless; `cut`: out of time. */
+  state: TrialOutcome['state'] }
+/** Settings chosen by hand: one model per library, no search. */
+export interface HandSettings { depth: number; rate: number; rounds: number }
+export interface TuneProgress {
+  /** Attempts finished since the last message. */
+  finished?: Attempt[];
+  phase: 'tuning' | 'finishing'; trial: number;
   /** Finishing: what is being done, in a few words. */
   note?: string; engine: EngineName; bestByEngine: Partial<Record<EngineName, number>>; msLeft: number;
   /** Workers training at once: this one plus its helpers. */
@@ -31,6 +40,10 @@ export interface TuneOptions {
   yieldToEvents(): Promise<void>;
   /** Workers that run trials at the same time as this one. They are not disposed of here. */
   helpers?: Helper[];
+  /** The libraries to use; both when absent. */
+  engines?: EngineName[];
+  /** Train these settings instead of searching. */
+  hand?: HandSettings;
   /** Replaces BUDGETS[effort] when set (tests). */
   budgetMs?: number;
 }
@@ -64,7 +77,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
   const start = opts.now();
   const deadline = start + budget;
   const folds = e.folds ?? makeSplits(e.y, splitTask(task), new Rng(opts.seed));
-  const states: EngineState[] = ENGINES.map((name, i) => ({
+  const states: EngineState[] = ENGINES.filter((name) => !opts.engines || opts.engines.includes(name)).map((name, i) => ({
     name, rng: new Rng(opts.seed + i), history: [], started: 0, best: null, firstFailed: false,
   }));
   const bestByEngine = () => {
@@ -72,41 +85,48 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
     for (const s of states) if (s.best) out[s.name] = s.best.value;
     return out;
   };
-  let helpers = [...(opts.helpers ?? [])];
+  let helpers = opts.hand ? [] : [...(opts.helpers ?? [])];
   let lastError = '';
   let trial = 0;
   let stopped = false;
   /** An error that ends the whole run (not a setting the library refused). */
   let fatal: { error: unknown } | null = null;
 
+  let finished: Attempt[] = [];
+  const report = (p: TuneProgress): void => {
+    opts.onProgress(finished.length > 0 ? { ...p, finished } : p);
+    finished = [];
+  };
   const free: Slot[] = [{ helper: null }, ...helpers.map((helper) => ({ helper }))];
   const running = new Set<Promise<void>>();
   const prepared: PreparedData[] = [];
 
   const launch = (s: EngineState, slot: Slot): void => {
     trial++;
+    const n = trial;
     const first = s.started === 0;
     s.started++;
     const trialStart = opts.now();
-    const progress = () => opts.onProgress({
+    const progress = () => report({
       phase: 'tuning', trial, engine: s.name, bestByEngine: bestByEngine(), msLeft: Math.max(0, deadline - opts.now()),
       workers: 1 + helpers.length,
     });
     progress();
-    const params = first ? { ...DEFAULTS[s.name] } : suggest(SPACES[s.name], s.history, s.rng);
-    const trialDeadline = first ? trialStart + budget / 4 : deadline;
+    const params = opts.hand ? handParams(s.name, opts.hand) : first ? { ...DEFAULTS[s.name] } : suggest(SPACES[s.name], s.history, s.rng);
+    const trialDeadline = opts.hand ? Infinity : first ? trialStart + budget / 4 : deadline;
     const onRound = (round: number) => {
       if (round % PROGRESS_EVERY === 0) progress();
     };
-    const helper = slot.helper;
+    const helper = opts.hand ? null : slot.helper;
     const job = helper
       ? helper.runTrial(s.name, params, s.history, Math.max(0, trialDeadline - opts.now()), onRound)
       : runTrial(engine, s.name, prepared[states.indexOf(s)]!, params, s.history, {
-          deadline: trialDeadline, now: opts.now, cancelled: opts.cancelled, yieldToEvents: opts.yieldToEvents, seed: opts.seed, onRound,
+          deadline: trialDeadline, now: opts.now, cancelled: opts.cancelled, yieldToEvents: opts.yieldToEvents, seed: opts.seed, onRound, ...(opts.hand ? { rounds: opts.hand.rounds } : {}),
         });
     let keepSlot = true;
     const p: Promise<void> = job.then(
       (out) => {
+        finished.push({ n, engine: s.name, params: out.params, value: out.value, rounds: out.bestRound, state: out.state });
         s.history.push({ params: out.params, value: out.value, curve: out.curve });
         if (!s.best || out.value < s.best.value) s.best = out;
       },
@@ -152,7 +172,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
       }
       // An engine without any trial always gets its first one, so both engines appear in the result.
       const pending = states.find((s) => s.started === 0);
-      const pastDeadline = opts.now() >= deadline; // one clock read per decision
+      const pastDeadline = opts.hand !== undefined || opts.now() >= deadline; // one clock read per decision
       if (pastDeadline && !pending) {
         if (running.size === 0) break;
         await Promise.race(running);
@@ -164,7 +184,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
       else {
         const slotInBlock = (trial - WARMUP * states.length) % BLOCK;
         if (slotInBlock === 0) leader = pickLeader(states);
-        s = slotInBlock < LEADER_SLOTS ? leader : states.find((x) => x !== leader)!;
+        s = slotInBlock < LEADER_SLOTS ? leader : (states.find((x) => x !== leader) ?? leader);
       }
       if (!slot.helper) {
         await opts.yieldToEvents();
@@ -217,7 +237,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
           continue;
         }
       }
-      opts.onProgress({ phase: 'finishing', trial, engine: s.name, bestByEngine: bestByEngine(), msLeft: 0, workers: 1 + helpers.length });
+      report({ phase: 'finishing', trial, engine: s.name, bestByEngine: bestByEngine(), msLeft: 0, workers: 1 + helpers.length });
       await opts.yieldToEvents();
       results.push(await refit(engine, s, best, e, task, numClass, opts));
     }
@@ -226,6 +246,13 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
     throw err;
   }
   return results.sort((a, b) => a.scores.tuning - b.scores.tuning);
+}
+
+/** Hand-picked settings in each library's own words; everything else stays at its default. */
+export function handParams(engine: EngineName, h: HandSettings): Params {
+  return engine === 'xgboost'
+    ? { ...DEFAULTS.xgboost, eta: h.rate, max_depth: h.depth }
+    : { ...DEFAULTS.lightgbm, learning_rate: h.rate, max_depth: h.depth, num_leaves: Math.min(255, 2 ** h.depth) };
 }
 
 /** Waits for work running elsewhere, giving up with 'cancelled' as soon as the run is discarded. */
