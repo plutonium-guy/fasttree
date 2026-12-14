@@ -1,6 +1,6 @@
 /* A workbench: files and columns at the left, the data in the middle, the model at the right.
    Yellow is the one loud colour: the column to predict, what the model fills in, and the button
-   that makes it do so. Blue marks data and links. */
+   that makes it do so. Blue marks data, links and, as a soft tint, what is chosen. */
 :root {
   color-scheme: dark;
   --paper: #0f1116;
@@ -1271,7 +1271,7 @@ fieldset.known legend { font-weight: 400; margin-bottom: 4px; }
 .segments span { display: block; text-align: center; padding: 4px 8px; border: 1px solid var(--line-strong); margin-left: -1px; white-space: nowrap; font-size: 0.93rem; }
 .segments label:first-of-type span { border-radius: 7px 0 0 7px; }
 .segments label:last-of-type span { border-radius: 0 7px 7px 0; }
-.segments input:checked + span { background: var(--action); border-color: var(--action); color: var(--action-ink); font-weight: 600; }
+.segments input:checked + span { position: relative; background: var(--action-soft); border-color: var(--action); color: var(--ink); font-weight: 600; }
 .segments input:focus-visible + span { outline: 3px solid var(--action); outline-offset: 2px; }
 .segments:disabled span { opacity: 0.6; }
 .train-hint { font-size: 0.92rem; }
