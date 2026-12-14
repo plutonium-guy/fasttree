@@ -7,6 +7,7 @@
 // all stages >= MIN_MS, then fail only a stage that is > TOL x baseline x that speed factor, i.e. one
 // that got slower relative to the others. A uniform slowdown beyond MAX_SPEED (4x) also fails, since
 // the median would otherwise hide it. Stages under MIN_MS in the baseline are ignored as noise.
+// The checked-in baseline was recorded on a dev Mac; refresh it from a CI run when convenient.
 // Refresh the baseline from CI-class hardware with `npm run profile:baseline` (see package.json).
 import { readFileSync } from 'node:fs'
 

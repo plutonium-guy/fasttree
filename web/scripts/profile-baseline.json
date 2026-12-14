@@ -1,1 +1,1 @@
-{"rows":20000,"wasm":{"parse":120,"encode":90,"prepare":400,"round":250,"predict":150,"tiny":5}}
+{"data":"synthetic 20000","threads":"1","parseMs":111,"encodeMs":89,"rows":20000,"cols":21,"xgboost.prepareMs":10,"xgboost.prepHeapMB":0,"xgboost.boosterMs":5,"xgboost.roundMs":4.55,"xgboost.evalShare%":3.9,"xgboost.predictMs":1,"xgboost.scoreMs":1,"xgboost.heapMB":0,"lightgbm.prepareMs":30,"lightgbm.prepHeapMB":0,"lightgbm.boosterMs":6,"lightgbm.roundMs":2,"lightgbm.evalShare%":0.9,"lightgbm.predictMs":28,"lightgbm.scoreMs":1,"lightgbm.heapMB":0}
