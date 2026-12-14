@@ -2,7 +2,8 @@ import type { Dispatch } from './App';
 import { useEffect, useState } from 'preact/hooks';
 import { AttemptTable, ScoreLine } from './Attempts';
 import { askToNotify, canNotify, tabSays } from './notify';
-import { canStop, progressView, timeLeft, type AppState } from './state';
+import { finishSentence, measurePace } from './pace';
+import { BUDGET_MS, canStop, progressView, timeLeft, type AppState } from './state';
 
 export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
   const p = progressView(state);
@@ -13,6 +14,8 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
     if (label !== null) tabSays(label || 'Training');
   }, [label]);
   if (!p || !t) return null;
+  const pace = measurePace(t.attempts, BUDGET_MS[t.effort] - t.msLeft, t.workers);
+  const estimate = t.phase === 'tuning' && !state.hand.on && t.stoppedIn === null && t.attempts.length + t.workers + 2 >= t.trial ? finishSentence(t.msLeft, pace) : null;
   const figures = [
     { label: `Best ${p.metric} so far`, value: p.best === null ? '–' : String(p.best) },
     { label: 'Settings tried', value: p.trial.toLocaleString('en-US') },
@@ -50,6 +53,7 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
       <p class="training-headline" aria-live="polite">
         {headline}
       </p>
+      {estimate && <p class="hint" data-testid="finish-estimate">{estimate}</p>}
       <div class="progress-row">
         {/* Remounted when switching to indeterminate: removing `value` from a live element would leave it at 0. */}
         <progress
