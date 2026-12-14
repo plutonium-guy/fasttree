@@ -222,7 +222,7 @@ describe('tune', () => {
     let resolved = 0;
     const seen: number[] = [];
     await tune(f, enc, 'regression', 0, {
-      effort: 'quick', seed: 42, now: f.now, cancelled: () => false, discard: () => false, budgetMs: 255 * 12,
+      effort: 'quick', seed: 42, now: f.now, cancelled: () => false, discard: () => false, budgetMs: 255 * 24,
       onProgress: (p) => { if (p.phase === 'tuning' && seen.length < p.trial) seen.push(resolved); },
       yieldToEvents: () => new Promise<void>((r) => setTimeout(() => { resolved++; r(); }, 0)),
     });

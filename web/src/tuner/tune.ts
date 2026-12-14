@@ -6,6 +6,7 @@ import { refitModel, splitTask, type Helper, type Refit } from './helper';
 import type { HoldoutCheck, Scores } from './metrics';
 import { Rng } from './rng';
 import { DEFAULTS, SPACES, engineParams, type Params } from './spaces';
+import { warmStarts } from './warm';
 import { suggest, type FinishedTrial } from './tpe';
 import { prepareData, runTrial, type PreparedData, type TrialOutcome } from './trial';
 
@@ -63,6 +64,8 @@ interface EngineState {
   best: TrialOutcome | null;
   /** The first trial (default settings) failed with an engine error. */
   firstFailed: boolean;
+  /** Known-good settings still to try, right after the defaults. */
+  warm: Params[];
 }
 
 /** Somewhere a trial can run: this worker (`helper` null) or a helper worker. */
@@ -78,7 +81,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
   const deadline = start + budget;
   const folds = e.folds ?? makeSplits(e.y, splitTask(task), new Rng(opts.seed));
   const states: EngineState[] = ENGINES.filter((name) => !opts.engines || opts.engines.includes(name)).map((name, i) => ({
-    name, rng: new Rng(opts.seed + i), history: [], started: 0, best: null, firstFailed: false,
+    name, rng: new Rng(opts.seed + i), history: [], started: 0, best: null, firstFailed: false, warm: opts.hand ? [] : warmStarts(name, task, e.rows),
   }));
   const bestByEngine = () => {
     const out: Partial<Record<EngineName, number>> = {};
@@ -112,7 +115,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
       workers: 1 + helpers.length,
     });
     progress();
-    const params = opts.hand ? handParams(s.name, opts.hand) : first ? { ...DEFAULTS[s.name] } : suggest(SPACES[s.name], s.history, s.rng);
+    const params = opts.hand ? handParams(s.name, opts.hand) : first ? { ...DEFAULTS[s.name] } : s.warm.length > 0 ? s.warm.shift()! : suggest(SPACES[s.name], s.history, s.rng);
     const trialDeadline = opts.hand ? Infinity : first ? trialStart + budget / 4 : deadline;
     const onRound = (round: number) => {
       if (round % PROGRESS_EVERY === 0) progress();
