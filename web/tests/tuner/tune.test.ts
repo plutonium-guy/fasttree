@@ -110,9 +110,9 @@ describe('tune', () => {
   });
 
   it('alternates until each engine has 10 trials, then gives the leader 7 of every 10', async () => {
-    // best at round 1, stops at round 51: 255 ms per trial
+    // best at round 1, stops 20 to 100 rounds later (patience follows the rate): shorter trials than 255 ms, so the budget is generous
     const curve = (c: { engine: EngineName; round: number }) => (c.engine === 'lightgbm' ? 0.5 : 0.6) + 0.001 * c.round;
-    const { starts, results } = await run({ curve }, { budgetMs: 255 * 130 });
+    const { starts, results } = await run({ curve }, { budgetMs: 255 * 260 });
     expect(starts.length).toBeGreaterThanOrEqual(120);
     const order = starts.map((s) => s.engine);
     for (let i = 0; i < 20; i++) expect(order[i]).toBe(i % 2 === 0 ? 'xgboost' : 'lightgbm');
@@ -128,7 +128,7 @@ describe('tune', () => {
     // xgb trial 13 (slot 10 of the first block) becomes the best of all
     const curve = (c: { engine: EngineName; trial: number; round: number }) =>
       (c.engine === 'xgboost' && c.trial === 13 ? 0.1 : c.engine === 'lightgbm' ? 0.5 : 0.6) + 0.001 * c.round;
-    const { starts } = await run({ curve }, { budgetMs: 255 * 45 });
+    const { starts } = await run({ curve }, { budgetMs: 255 * 90 });
     const order = starts.map((s) => s.engine);
     expect(order.slice(20, 30)).toEqual([...Array(7).fill('lightgbm'), ...Array(3).fill('xgboost')]);
     expect(order.slice(30, 40)).toEqual([...Array(7).fill('xgboost'), ...Array(3).fill('lightgbm')]);

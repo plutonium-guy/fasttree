@@ -8,7 +8,12 @@ import { engineParams, type Params } from './spaces';
 import type { FinishedTrial } from './tpe';
 
 const MAX_ROUNDS = 2000;
-const EARLY_STOP = 50;
+/** Rounds without a better score before a trial stops: a slow learner needs longer to show progress. */
+export function patience(params: Params): number {
+  const rate = params.eta ?? params.learning_rate;
+  if (rate === undefined || !(rate > 0)) return 50;
+  return Math.min(100, Math.max(20, Math.round(5 / rate)));
+}
 const DEFAULT_SEED = 42;
 /** Training time between yields to the event loop, so a stop message is seen promptly. */
 export const YIELD_INTERVAL_MS = 50;
@@ -92,6 +97,7 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
     let state: TrialOutcome['state'] = 'done';
     let lastYield = ctl.now();
     const most = ctl.rounds ?? MAX_ROUNDS;
+    const stopAfter = patience(params);
     for (let round = 1; round <= most; round++) {
       let sum = 0;
       for (const b of boosters) {
@@ -106,7 +112,7 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
         bestRound = round;
       }
       ctl.onRound?.(round, mean);
-      if (round - bestRound >= EARLY_STOP) break;
+      if (round - bestRound >= stopAfter) break;
       if (ctl.rounds === undefined && shouldPrune(history, round, mean)) {
         state = 'pruned';
         break;
