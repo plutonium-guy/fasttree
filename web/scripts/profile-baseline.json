@@ -1,0 +1,1 @@
+{"rows":20000,"wasm":{"parse":120,"encode":90,"prepare":400,"round":250,"predict":150,"tiny":5}}

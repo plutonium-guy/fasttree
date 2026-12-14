@@ -61,14 +61,41 @@ jobs:
           npm ci
           npm test
           npm run build
+
+      # Skipped until the profile script exists. Compares against web/scripts/profile-baseline.json
+      # by relative stage cost, so a slower runner does not fail it (see profile-compare.mjs).
+      - name: Performance regression gate
+        working-directory: web
+        run: |
+          if [ -f scripts/profile.test.ts ]; then npm run profile:check; else echo "no profile script, skipping"; fi
           touch dist/.nojekyll
 
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/dist
 
+  # Native and WebAssembly engines must predict the same thing. parity.sh builds both itself
+  # (native with the system compiler, WASM with emsdk) and compares their output.
+  parity:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run native vs WASM parity
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          engine/test/parity.sh
+
   deploy:
-    needs: build
+    needs: [build, parity]
     runs-on: ubuntu-24.04
     environment:
       name: github-pages
