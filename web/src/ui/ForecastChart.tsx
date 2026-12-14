@@ -3,8 +3,8 @@
 import type { ForecastView } from '../model/predict';
 import type { HoldoutCheck } from '../tuner/metrics';
 import { plainNumber } from './state';
+import { useChartWidth } from './chartWidth';
 
-const W = 640;
 const H = 260;
 const PAD = { left: 64, right: 16, top: 12, bottom: 34 };
 
@@ -14,6 +14,7 @@ interface Line { name: string; cls: string; points: { x: number; y: number; titl
 function Lines({ lines, n, labels, band, label, testid }: {
   lines: Line[]; n: number; labels: { at: number; text: string }[]; band?: { x: number; low: number; high: number }[]; label: string; testid: string;
 }) {
+  const W = useChartWidth();
   let lo = Infinity;
   let hi = -Infinity;
   for (const l of lines) for (const p of l.points) { lo = Math.min(lo, p.y); hi = Math.max(hi, p.y); }

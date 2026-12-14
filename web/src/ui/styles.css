@@ -1061,11 +1061,19 @@ progress {
   flex-basis: 100%;
 }
 
+/* A phone: the column and its amount on one line, the bar below across the width, and the legend
+   centred over the bars' centre line. */
 @media (max-width: 520px) {
   .reasons li {
-    grid-template-columns: 1fr;
-    gap: 2px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'text value' 'track track';
+    gap: 2px 8px;
   }
+  .reasons .reason-text { grid-area: text; }
+  .reasons .reason-track { grid-area: track; }
+  .reasons .reason-value { grid-area: value; justify-content: flex-end; }
+  .reasons-ends { grid-template-columns: 1fr; }
+  .reasons-ends > span:first-child { display: none; }
 }
 
 /* Graphs of the data */
@@ -1230,6 +1238,8 @@ ol.plan { margin: 4px 0 8px; padding-left: 20px; display: grid; gap: 8px; }
 .tile-note { display: block; font-size: 13px; color: var(--muted); line-height: 1.35; }
 /* The first figure is the answer to "how good is it": it carries the marker. */
 .tile:first-child .tile-value { background: linear-gradient(transparent 62%, var(--mark) 62%, var(--mark) 92%, transparent 92%); display: inline-block; padding: 0 0.15em; margin-left: -0.15em; }
+/* Light digits on the yellow would all but vanish: in the dark look the mark runs under the number. */
+:root:not([data-theme='light']) .tile:first-child .tile-value { background: linear-gradient(transparent 88%, var(--mark) 88%, var(--mark) 98%, transparent 98%); }
 
 .dash-grid { display: block; }
 .dash-main > h3:first-child, .dash-side > h3:first-child { margin-top: 20px; }
@@ -1246,6 +1256,9 @@ ol.plan { margin: 4px 0 8px; padding-left: 20px; display: grid; gap: 8px; }
 .dashboard .check-table th[scope='row'] { white-space: normal; max-width: none; }
 
 @media (max-width: 520px) {
+  /* A table wider than a phone scrolls sideways on its own instead of widening the whole page. */
+  .check-table { display: block; overflow-x: auto; }
+  .check-table td { white-space: nowrap; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tile { padding: 8px 12px 12px; }
   .tile-value { font-size: 22px; }
@@ -1426,7 +1439,15 @@ fieldset.known legend { font-weight: 400; margin-bottom: 4px; }
 .graphs-panel { padding: 12px 16px; }
 .graphs-panel h2 { font-size: 16px; }
 .answers { margin: 12px 0; }
-.answers-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
+.answers-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 0; }
+/* The note on the left, the two downloads together on the right. */
+.answers-bar .chip { margin-right: auto; }
+/* A phone: how many rows are shown on a line of its own, the two downloads side by side below. */
+@media (max-width: 520px) {
+  .answers-bar { gap: 8px; }
+  .answers-bar .chip { flex-basis: 100%; }
+  .answers-bar button { flex: 1 1 0; }
+}
 .answers .grid-scroll { max-height: 26rem; border: solid var(--line); border-width: 1px 0; }
 .chip { color: var(--muted); font-size: 14px; }
 

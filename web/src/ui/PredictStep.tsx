@@ -96,12 +96,16 @@ function Answers({ p, from }: { p: PredictionResult; from: string | null }) {
         exact: !marked && cells.every((c) => /^\d+$/.test(c)),
       };
     });
-    return { columns, rows };
+    // On the page the model's own columns come first, so the answer is in view without scrolling
+    // sideways (on a phone the file's columns alone fill the screen). The download keeps the file's order.
+    // A forecast is already short and reads by date first.
+    const order = p.forecast ? [...columns.keys()] : [...columns.keys()].sort((a, b) => Number(columns[b]!.marked) - Number(columns[a]!.marked));
+    return { columns: order.map((j) => columns[j]!), rows: rows.map((r) => order.map((j) => r[j] ?? '')) };
   }, [p]);
   return (
     <div class="answers">
       <div class="answers-bar">
-        <span class="chip">{p.rows > rows.length ? `first ${rows.length}` : 'every row'}</span>
+        <span class="chip">{p.rows > rows.length ? `Showing the first ${rows.length} of ${p.rows.toLocaleString('en-US')} rows; the download has them all` : 'Showing every row'}</span>
       {excelFirst ? <>{excelButton}{csvButton}</> : <>{csvButton}{excelButton}</>}
       {problem && <span class="warning" role="alert">{problem}</span>}
       </div>

@@ -1,13 +1,14 @@
 // How the answer would change if one column moved and everything else stayed as typed.
 import type { WhatIf } from '../model/predict';
 import { plainNumber } from './state';
+import { useChartWidth } from './chartWidth';
 
-const W = 640;
 const H = 220;
 const PAD = { left: 62, right: 16, top: 14, bottom: 38 };
 
 /** `pick`: the answer followed, where there are several. */
 export function WhatIfChart({ curve, chance, pick, target }: { curve: WhatIf; /** The values are chances. */ chance: boolean; pick: string | null; target: string }) {
+  const W = useChartWidth();
   const line = curve.lines.find((l) => l.label === pick) ?? curve.lines[0];
   if (!line) return null;
   const show = (v: number): string => (chance ? `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}%` : plainNumber(v));

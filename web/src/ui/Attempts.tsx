@@ -1,15 +1,16 @@
 // Every attempt of the search: the best score falling over time, and one row per attempt.
 import type { Attempt } from '../tuner/tune';
 import { formatNumber } from './state';
+import { useChartWidth } from './chartWidth';
 
 const NAMES = { xgboost: 'XGBoost', lightgbm: 'LightGBM' } as const;
-const W = 640;
 const H = 150;
 const PAD = { left: 56, right: 14, top: 12, bottom: 24 };
 const ROWS = 12;
 
 /** Dots for attempts that ran to the end, a stepped line for the best so far. */
 export function ScoreLine({ attempts, metric }: { attempts: Attempt[]; metric: string }) {
+  const W = useChartWidth();
   // Several train at once, so they do not end in the order they began.
   const done = attempts.filter((a) => a.state === 'done' && Number.isFinite(a.value)).sort((a, b) => a.n - b.n);
   if (done.length < 2) return null;
