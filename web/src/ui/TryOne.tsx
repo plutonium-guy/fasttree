@@ -31,8 +31,10 @@ function startValues(fields: Field[]): Record<string, string> {
   return Object.fromEntries(fields.map((f) => [f.name, f.typical]));
 }
 
+const whatOf = (r: Reason): string => (r.value === '' ? `${r.name} left empty` : `${r.name} = ${r.value}`);
+
 function reasonText(r: Reason, a: OneAnswer): string {
-  const what = r.value === '' ? `${r.name} left empty` : `${r.name} = ${r.value}`;
+  const what = whatOf(r);
   if (a.task === 'regression') return `${what} moved it ${r.amount > 0 ? 'up' : 'down'} by ${plainNumber(Math.abs(r.amount))}`;
   return `${what} ${r.amount > 0 ? 'points to' : 'points away from'} “${a.reasonsFor ?? a.prediction}”`;
 }
@@ -87,15 +89,27 @@ function Answer({ answer, target }: { answer: OneAnswer; target: string }) {
       {shown.length > 0 && (
         <>
           <h4>{answer.reasonsFor !== undefined ? `Why “${answer.reasonsFor}”, the likeliest label` : 'Why this answer'}</h4>
+          <p class="reasons-ends" aria-hidden="true">
+            <span class="is-down">▼ {answer.task === 'regression' ? 'lowers it' : 'away from it'}</span>
+            <span class="is-up">{answer.task === 'regression' ? 'raises it' : 'towards it'} ▲</span>
+          </p>
           <ul class="reasons" data-testid="one-reasons">
-            {shown.map((r) => (
-              <li key={r.name} class={r.amount > 0 ? 'is-up' : 'is-down'}>
-                <span class="reason-text">{reasonText(r, answer)}</span>
-                <span class="reason-track" aria-hidden="true">
-                  <span class="reason-bar" style={{ width: `${max > 0 ? ((Math.abs(r.amount) / max) * 100).toFixed(1) : 0}%` }} />
-                </span>
-              </li>
-            ))}
+            {shown.map((r) => {
+              const up = r.amount > 0;
+              return (
+                <li key={r.name} class={up ? 'is-up' : 'is-down'}>
+                  <span class="visually-hidden">{reasonText(r, answer)}</span>
+                  <span class="reason-text" aria-hidden="true" title={whatOf(r)}>{whatOf(r)}</span>
+                  <span class="reason-track" aria-hidden="true">
+                    <span class="reason-bar" style={{ width: `${max > 0 ? ((Math.abs(r.amount) / max) * 50).toFixed(1) : 0}%` }} />
+                  </span>
+                  <span class="reason-value" aria-hidden="true">
+                    <span class="reason-arrow">{up ? '▲' : '▼'}</span>
+                    {answer.task === 'regression' && ` ${up ? '+' : '−'}${plainNumber(Math.abs(r.amount))}`}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
           <p class="hint">
             {answer.task === 'regression'
