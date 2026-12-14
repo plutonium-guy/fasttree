@@ -26,3 +26,7 @@ web/profile-current.json
 
 # agent worktrees
 /.claude/worktrees/
+
+# benchmark data kept out of the repo (Iris.csv is public domain and stays)
+web/scripts/data/*.csv
+!web/scripts/data/Iris.csv
