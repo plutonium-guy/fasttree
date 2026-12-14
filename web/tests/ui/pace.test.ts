@@ -20,3 +20,17 @@ describe('pace', () => {
     expect(finishSentence(1, { msPerRound: null, finishMs: null })).toBeNull();
   });
 });
+
+import { estimateAttempts, largeFileNotice } from '../../src/ui/pace';
+describe('large file notice', () => {
+  it('is quiet for small data', () => {
+    expect(largeFileNotice(1000, 10, 'quick', 1)).toBeNull();
+  });
+  it('counts and suggests the longer search', () => {
+    expect(estimateAttempts(100_000, 50, 'quick', 1)).toBe(3);
+    const s = largeFileNotice(100_000, 50, 'quick', 1)!;
+    expect(s).toContain('about 3 settings');
+    expect(s).toContain('2 minutes');
+    expect(largeFileNotice(100_000, 50, 'thorough', 1)).toBeNull();
+  });
+});

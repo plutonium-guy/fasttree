@@ -48,3 +48,36 @@ export function finishSentence(msLeft: number, pace: Pace): string | null {
   const rest = span(pace.finishMs);
   return `The search ends in ${search}. Building the final model should then take roughly ${rest}.`;
 }
+
+// Large file notice. This is a simple model, not a measurement: one attempt costs about
+// rows x columns x ROUNDS_PER_ATTEMPT "cell-rounds", and one core does CELL_ROUNDS_PER_MS of them
+// (rough figure for the WASM engines; many attempts are cut short, so the typical round count is low).
+// Before any training there is nothing to measure, and a real probe would cost the time it is meant to save.
+const ROUNDS_PER_ATTEMPT = 100;
+const CELL_ROUNDS_PER_MS = 50_000;
+/** Fewer settings than this and the search has little room to find good ones. */
+const FEW_ATTEMPTS = 40;
+
+const ORDER = ['quick', 'balanced', 'thorough'] as const;
+const BUDGET: Record<(typeof ORDER)[number], number> = { quick: 30_000, balanced: 120_000, thorough: 600_000 };
+
+/** Roughly how many settings the effort will try, in total over `cores` running at once. */
+export function estimateAttempts(rows: number, cols: number, effort: (typeof ORDER)[number], cores: number): number {
+  const perAttemptMs = Math.max(1, (rows * Math.max(1, cols) * ROUNDS_PER_ATTEMPT) / CELL_ROUNDS_PER_MS);
+  return Math.max(1, Math.round((BUDGET[effort] * Math.max(1, cores)) / perAttemptMs));
+}
+
+function roughly(n: number): string {
+  if (n < 20) return String(n);
+  const mag = 10 ** Math.floor(Math.log10(n) - 1);
+  return (Math.round(n / mag) * mag).toLocaleString('en-US');
+}
+
+/** A notice for big files, or null when the chosen effort has room enough. */
+export function largeFileNotice(rows: number, cols: number, effort: (typeof ORDER)[number], cores: number): string | null {
+  const n = estimateAttempts(rows, cols, effort, cores);
+  if (n >= FEW_ATTEMPTS) return null;
+  const next = ORDER[ORDER.indexOf(effort) + 1];
+  const tail = next ? ` A longer search (${next === 'balanced' ? '2' : '10'} minutes) would try about ${roughly(estimateAttempts(rows, cols, next, cores))}.` : '';
+  return `This is a large file. In the time chosen, about ${roughly(n)} settings can be tried, which is few.${tail}`;
+}
