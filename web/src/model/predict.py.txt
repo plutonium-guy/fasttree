@@ -106,6 +106,8 @@ class Model:
         self.main = self._open(self.m["engine"], self.m["nativeModel"], listed)
         blend = self.m.get("blend")
         self.other = self._open(blend["engine"], blend["nativeModel"], listed) if blend else None
+        # Seed averaging: several models of one kind, answers added up as weight x answer.
+        self.members = [(x["weight"], self._open(x["engine"], x["text"], listed)) for x in self.m.get("members") or []]
 
     def _open(self, engine, text, listed):
         out = []
@@ -174,6 +176,8 @@ class Model:
         """The model's answers for encoded rows, the two libraries mixed and the chances corrected."""
         s = self.schema
         main = np.hstack([self._ask(b, x) for b in self.main])
+        if self.members:
+            main = sum(w * np.hstack([self._ask(b, x) for b in opened]) for w, opened in self.members)
         if self.other:
             blend = self.m["blend"]
             other = np.hstack([self._ask(b, x) for b in self.other])

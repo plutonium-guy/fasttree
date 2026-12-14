@@ -50,7 +50,7 @@ describe('parseModelFile', () => {
     fails(edit((o) => delete o.format), /fasttree/i);
     fails(edit((o) => { o.format = 'other'; }), /fasttree/i);
   });
-  it('rejects newer version', () => fails(edit((o) => { o.formatVersion = 2; }), /newer version/i));
+  it('rejects newer version', () => fails(edit((o) => { o.formatVersion = 3; }), /newer version/i));
   it('rejects other versions as not a fasttree model', () => {
     fails(edit((o) => { o.formatVersion = 'x'; }), /not a fasttree/i);
     fails(edit((o) => { o.formatVersion = 0; }), /not a fasttree/i);

@@ -4,7 +4,7 @@
 import { DataError } from '../data/encode';
 import type { Booster, Engine } from '../engine/types';
 import type { EngineName, Task } from '../types';
-import type { ModelFile } from './modelFile';
+import type { ModelFile, ModelMember } from './modelFile';
 
 /** Rows to ask a model about: the encoded feature matrix. */
 export interface Rows { x: Float32Array; rows: number; cols: number; catIdx: number[] }
@@ -115,8 +115,36 @@ export function mixEach(a: Float64Array, b: Float64Array, shares: number[], bloc
   return out;
 }
 
+/** Several models of one kind, their answers added up as weight x answer. */
+function openMembers(engine: Engine, m: ModelFile, members: ModelMember[], classes: number): OpenModel {
+  const opened: OpenModel[] = [];
+  try {
+    for (const x of members) opened.push(openText(engine, x.engine, x.text, m.schema.task, classes));
+  } catch (e) {
+    for (const o of opened) o.free();
+    throw e;
+  }
+  const sum = (parts: Float64Array[]): Float64Array => {
+    const out = new Float64Array(parts[0]!.length);
+    parts.forEach((p, k) => {
+      if (p.length !== out.length) throw new DataError(MISMATCH);
+      for (let i = 0; i < out.length; i++) out[i]! += members[k]!.weight * p[i]!;
+    });
+    return out;
+  };
+  return {
+    outputs: opened[0]!.outputs,
+    ask: (rows, wantContrib = false) => {
+      const got = opened.map((o) => o.ask(rows, wantContrib));
+      return { raw: sum(got.map((g) => g.raw)), contrib: wantContrib ? sum(got.map((g) => g.contrib!)) : null };
+    },
+    free: () => opened.forEach((o) => o.free()),
+  };
+}
+
 export function openModel(engine: Engine, m: ModelFile): OpenModel {
   const classes = m.schema.classLabels.length;
+  if (m.members && m.members.length > 1) return openMembers(engine, m, m.members, classes);
   const main = openText(engine, m.engine, m.nativeModel, m.schema.task, classes);
   const b = m.blend;
   if (!b) return main;

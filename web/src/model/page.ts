@@ -16,6 +16,8 @@ export interface PageModel {
   features: { name: string; kind: 'numeric' | 'categorical'; categories: string[]; typical: string }[];
   parts: Part[];
   shares: number[] | null;
+  /** Seed averaging: a weight per part, added up as weight x answer. Absent or null for a blend. */
+  average?: number[] | null;
   calibration: unknown;
 }
 
@@ -73,7 +75,7 @@ export function pageModel(m: ModelFile): PageModel {
   if (s.task !== 'regression' && s.task !== 'binary' && s.task !== 'multiclass') throw new Error('not supported');
   const classes = s.classLabels.length;
   const own = (e: EngineName, text: string) => partOf(e, text, s.task as PageModel['task'], classes);
-  const parts = [own(m.engine, m.nativeModel)];
+  const parts = m.members ? m.members.map((x) => own(x.engine, x.text)) : [own(m.engine, m.nativeModel)];
   if (m.blend) parts.push(own(m.blend.engine, m.blend.nativeModel));
   return {
     task: s.task,
@@ -83,6 +85,7 @@ export function pageModel(m: ModelFile): PageModel {
     features: s.features.map((f) => ({ name: f.name, kind: f.kind, categories: f.categories ?? [], typical: f.typical ?? '' })),
     parts,
     shares: m.blend ? (m.blend.weights && m.blend.weights.length > 0 ? m.blend.weights : [m.blend.weight]) : null,
+    ...(m.members ? { average: m.members.map((x) => x.weight) } : {}),
     calibration: (s.task === 'binary' ? s.calibration : s.calibrations) ?? null,
   };
 }

@@ -20,7 +20,7 @@ import { forecastNext, formatValue, predictOne, predictTable, thresholdOf, whatI
 import { fileColumns, writtenCells } from '../data/reading';
 import { dataWarnings } from '../data/warnings';
 import { RemoteHelper, helperCount, splitTask, threadsEach, threadsFor, type Helper, type HelperPort } from '../tuner/helper';
-import { tune, type EngineResult, type TuneProgress } from '../tuner/tune';
+import { BUDGETS, tune, type EngineResult, type TuneProgress } from '../tuner/tune';
 import type { Task } from '../types';
 import type { Example, Request, Response } from './protocol';
 
@@ -52,6 +52,8 @@ const MAX_STEP_MODELS = 8;
 /** A file of at most this many rows is trained on again in other splits, to show how much the score moves. */
 const REPEAT_ROWS = 1000;
 const HEAVY_CELLS = 1_000_000;
+/** A quarter of the search time may go on extra seeds of the winning settings. */
+const seedBudget = (effort: keyof typeof BUDGETS, override?: number): number => (override ?? BUDGETS[effort]) / 4;
 
 /** The finished models' answers for the rows set aside, kept to compare groups of those rows. */
 interface Checked { source: Int32Array; y: Float32Array; preds: Float64Array[]; task: Task; numOutputs: number }
@@ -258,6 +260,7 @@ export class Handlers {
               dropped = Math.max(0, t.rows + (history.spec.fill === 'zero' ? history.filled : 0) - longest.moments.length - history.future);
               const heavy = e.rows * e.cols > HEAVY_CELLS;
               const checkRows = test;
+              // No seed averaging: a forecast's model file holds one model per look-ahead, not a list to average.
               if (what && checkRows) complete = (engine, results) => finish(engine, results, {
                 all: e, dev, test: checkRows, task: req.task, numClass: numClassOf(req.task, s), schema: s, seed: SEED, ctl, onStep, latest: { column: history.spec.date, from: isoDate(split.testFrom) },
               });
@@ -309,7 +312,7 @@ export class Handlers {
               const aside = split ? split.test : null;
               test = aside;
               complete = (engine, results) => finish(engine, results, {
-                all: every, dev, test: aside, task: req.task, numClass: numClassOf(req.task, final), schema: final, seed: SEED, ctl, onStep, ...(latest ? { latest } : {}),
+                all: every, dev, test: aside, task: req.task, numClass: numClassOf(req.task, final), schema: final, seed: SEED, seedBudgetMs: seedBudget(req.effort, this.deps.budgetMs), ctl, onStep, ...(latest ? { latest } : {}),
               });
             }
             const s = schema;
@@ -378,7 +381,7 @@ export class Handlers {
               }
             }
             const createdAt = new Date().toISOString();
-            this.trained = candidates.map((c) => buildModelFile(c.result, c.schema, createdAt, c.blend));
+            this.trained = candidates.map((c) => buildModelFile(c.result, c.schema, createdAt, c.blend, c.seeds));
             if (kept && kept.all.source && req.task !== 'multilabel' && candidates.every((c) => c.testPred)) {
               this.check = {
                 source: Int32Array.from(kept.test, (r) => kept!.all.source![r]!), y: testTruth(kept.all, kept.test),

@@ -21,7 +21,7 @@ export function predictScript(m: ModelFile): string {
 
 /** The libraries the model was made with. XGBoost's own build here has no release on PyPI, so any of the same series will do. */
 export function requirements(m: ModelFile): string {
-  const engines = new Map([[m.engine, m.engineVersion], ...(m.blend ? [[m.blend.engine, m.blend.engineVersion] as const] : [])]);
+  const engines = new Map([[m.engine, m.engineVersion], ...(m.members ? m.members.map((x) => [x.engine, m.engineVersion] as const) : []), ...(m.blend ? [[m.blend.engine, m.blend.engineVersion] as const] : [])]);
   const lines = ['numpy', 'pandas'];
   for (const [engine, version] of engines) {
     const [major, minor] = version.split('.');

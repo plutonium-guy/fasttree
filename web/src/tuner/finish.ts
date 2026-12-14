@@ -23,6 +23,8 @@ export interface Candidate {
   result: EngineResult;
   schema: Schema;
   blend?: BlendPart;
+  /** Texts of the same model trained with other seeds, to be averaged with `result.modelText` (see `seedAverage`). */
+  seeds?: string[];
   checkedOn: CheckedOn;
   /** Its answers for the test rows (corrected chances), rows * outputs. */
   testPred?: Float64Array;
@@ -40,6 +42,8 @@ export interface FinishContext {
   /** Set when the rows set aside are the latest by date. */
   latest?: { column: string; from: string };
   seed: number;
+  /** Time left for training extra seeds of the winning settings. Absent or 0: none are trained. */
+  seedBudgetMs?: number;
   ctl: { now(): number; yieldToEvents(): Promise<void>; stopped(): boolean };
   onStep(note: string): void;
 }
@@ -156,6 +160,105 @@ function normalised(v: number[]): number[] {
   let sum = 0;
   for (const x of v) sum += x;
   return sum > 0 ? v.map((x) => x / sum) : v;
+}
+
+/** Seed averaging is skipped when rows x columns pass this: each extra seed costs a full training (and 5 more on the folds to check it). */
+export const SEED_MAX_CELLS = 1_000_000;
+/** Extra seeds trained and averaged with the main one. */
+const EXTRA_SEEDS = 2;
+
+/** What averaging extra seeds gives, measured the way a single model is. */
+interface SeedRun {
+  /** Texts of the extra seeds trained on every row, to save beside the main one. */
+  texts: string[];
+  /** The averaged answers for the search's validation rows, fold by fold (as `EngineResult.oof`). */
+  oof: Float64Array[];
+  /** The averaged answers for the rows set aside, of models that learned from the search's rows only; null when none were set aside. */
+  rawTest: Float64Array | null;
+  /** Mean validation loss of the average (as `Scores.tuning`). */
+  tuning: number;
+  /** Importance of each extra seed trained on every row. */
+  importance: number[][];
+}
+
+/**
+ * Trains `EXTRA_SEEDS` more seeds of `r`'s settings. They are first tried on the search's own validation rows
+ * (trained on each fold's training rows, averaged with the answers `r.oof` already holds); they are kept only
+ * when that is at least as good as one seed and the seeds change anything at all. Kept: trained again on the
+ * search's rows (to answer for the rows set aside, as `r.modelText` does) and on every row (to be saved).
+ * The rows set aside play no part in the choice. Null: not kept, or out of time, rows or columns too many,
+ * several labels, or a forecast.
+ */
+export async function seedAverage(engine: Engine, r: EngineResult, c: FinishContext, targets: ReturnType<typeof validTargets>, testData: Encoded | null, rawTest: Float64Array | null): Promise<SeedRun | null> {
+  const { task, numClass, dev } = c;
+  const folds = dev.folds ?? [];
+  const budget = c.seedBudgetMs ?? 0;
+  if (budget <= 0 || task === 'multilabel' || c.schema.forecast || folds.length === 0 || !r.oof || r.oof.length !== targets.length || targets.length !== folds.length) return null;
+  if (c.all.rows * c.all.cols > SEED_MAX_CELLS) return null;
+  if (testData && !rawTest) return null;
+  const t0 = c.ctl.now();
+  const out = () => c.ctl.stopped() || c.ctl.now() - t0 >= budget;
+  const numOutputs = outputsOf(task, numClass);
+  const seeds = Array.from({ length: EXTRA_SEEDS }, (_, k) => c.seed + 1 + k);
+  const ask = (text: string, rows: Encoded): Float64Array => {
+    const m = openText(engine, r.engine, text, task, numClass);
+    try {
+      return m.ask({ x: rows.x, rows: rows.rows, cols: rows.cols, catIdx: rows.catIdx }).raw;
+    } finally {
+      m.free();
+    }
+  };
+  const fit = async (rows: Encoded, seed: number) => {
+    await c.ctl.yieldToEvents();
+    return refitModel(engine, r.engine, rows, task, numClass, r.params, r.rounds, seed, c.ctl);
+  };
+  c.onStep('Trying more seeds of the best settings');
+  let single = 0;
+  let averaged = 0;
+  // Settings with nothing random in them give the same model whatever the seed: nothing to average.
+  let differs = false;
+  const oof: Float64Array[] = [];
+  for (const [i, f] of folds.entries()) {
+    const train = subset(dev, f.train);
+    const valid = subset(dev, f.valid);
+    const own = r.oof[i]!;
+    const sum = Float64Array.from(own);
+    for (const seed of seeds) {
+      if (out()) return null;
+      const raw = ask((await fit(train, seed)).modelText, valid);
+      if (raw.length !== sum.length) return null;
+      for (let j = 0; j < sum.length; j++) {
+        if (Math.abs(raw[j]! - own[j]!) > 1e-12) differs = true;
+        sum[j]! += raw[j]!;
+      }
+    }
+    const mean = sum.map((v) => v / (seeds.length + 1));
+    oof.push(mean);
+    const t = targets[i]!;
+    single += lossOf(task, t.y, own, numOutputs, t.weights);
+    averaged += lossOf(task, t.y, mean, numOutputs, t.weights);
+  }
+  if (!differs || !(averaged <= single)) return null;
+  let test: Float64Array | null = null;
+  if (testData && rawTest) {
+    const sum = Float64Array.from(rawTest);
+    for (const seed of seeds) {
+      if (out()) return null;
+      const raw = ask((await fit(dev, seed)).modelText, testData);
+      if (raw.length !== sum.length) return null;
+      for (let j = 0; j < sum.length; j++) sum[j]! += raw[j]!;
+    }
+    test = sum.map((v) => v / (seeds.length + 1));
+  }
+  const texts: string[] = [];
+  const importance: number[][] = [];
+  for (const seed of seeds) {
+    if (out()) return null;
+    const refit = await fit(c.all, seed);
+    texts.push(refit.modelText);
+    importance.push(refit.importance);
+  }
+  return { texts, oof, rawTest: test, tuning: averaged / folds.length, importance };
 }
 
 /** `results` best first, as the search returns them. Returns what to keep, best first. */
@@ -320,7 +423,29 @@ export async function finish(engine: Engine, results: EngineResult[], c: FinishC
       ...(mixed.testPred ? { testPred: mixed.testPred } : {}),
     });
   }
+  // The best single-library model, when time remains, averages several seeds. Kept, everything the page
+  // reports for it (scores, check, correction, cut-off, answers for the rows set aside) is the average's.
+  const avg = finals.length > 0 && haveOof ? await seedAverage(engine, results[0]!, c, targets, testData, rawTest[0] ?? null) : null;
   drafts.forEach((d, i) => {
+    if (i === 0 && avg) {
+      const cal = calibrationOf(avg.oof);
+      let scored: { scores: Omit<Scores, 'tuning'>; check: HoldoutCheck };
+      let testPred: Float64Array | undefined;
+      if (testData && avg.rawTest) {
+        testPred = corrected(avg.rawTest, cal);
+        scored = evaluate(task, testSets(testPred), numOutputs);
+      } else {
+        scored = evaluate(task, targets.map((t, k) => ({ y: t.y, pred: avg.oof[k]!, label: t.label })), numOutputs);
+      }
+      const f = finals[0]!;
+      const each = [f.importance, ...avg.importance].map(normalised);
+      const importance = each[0]!.map((_, k) => each.reduce((n, v) => n + (v[k] ?? 0), 0) / each.length);
+      out.push({
+        result: { ...f, scores: { tuning: avg.tuning, ...scored.scores }, check: scored.check, importance },
+        schema: schemaWith(cal), checkedOn, seeds: avg.texts, ...(testPred ? { testPred } : {}),
+      });
+      return;
+    }
     out.push({ result: finals[i]!, schema: schemaWith(d.cal), checkedOn, ...(d.testPred ? { testPred: d.testPred } : {}) });
   });
   return out;

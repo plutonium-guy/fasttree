@@ -10,7 +10,8 @@ import type { EngineName, Task } from '../types';
 
 export interface ModelFile {
   format: 'fasttree-model';
-  formatVersion: 1;
+  /** 1: one model, or a blend of two. 2: also `members`. */
+  formatVersion: 1 | 2;
   engine: EngineName;
   engineVersion: string;
   schema: Schema;
@@ -24,7 +25,15 @@ export interface ModelFile {
    * model (0..1), the rest is this one's.
    */
   blend?: BlendPart;
+  /**
+   * Version 2 only: several models of one task whose answers are added up as weight x answer (weights
+   * add up to 1), e.g. the same settings trained with different seeds. `members[0]` is `nativeModel`.
+   * Not combined with `blend` or a forecast.
+   */
+  members?: ModelMember[];
 }
+
+export interface ModelMember { engine: EngineName; text: string; weight: number }
 
 export interface BlendPart {
   engine: EngineName; engineVersion: string; nativeModel: string; params: Params; rounds: number; weight: number;
@@ -39,11 +48,14 @@ export class ModelFileError extends Error {
   }
 }
 
-export function buildModelFile(r: EngineResult, s: Schema, createdAt: string, blend?: BlendPart): ModelFile {
+/** `seeds`: texts of the same model trained with other seeds; with any, the file is version 2 and averages them all equally. */
+export function buildModelFile(r: EngineResult, s: Schema, createdAt: string, blend?: BlendPart, seeds: string[] = []): ModelFile {
+  const n = seeds.length + 1;
   return {
     ...(blend ? { blend } : {}),
+    ...(seeds.length > 0 && !blend ? { members: [r.modelText, ...seeds].map((text): ModelMember => ({ engine: r.engine, text, weight: 1 / n })) } : {}),
     format: 'fasttree-model',
-    formatVersion: 1,
+    formatVersion: seeds.length > 0 && !blend ? 2 : 1,
     engine: r.engine,
     engineVersion: r.version,
     schema: s,
@@ -268,10 +280,10 @@ export function parseModelFile(text: string): ModelFile {
     throw new ModelFileError('This file could not be read. It is cut off or is not a valid fasttree model file. Download the model again and retry.');
   }
   if (!isObj(raw) || raw.format !== 'fasttree-model') throw new ModelFileError(NOT_FASTTREE);
-  if (typeof raw.formatVersion === 'number' && raw.formatVersion > 1) {
+  if (typeof raw.formatVersion === 'number' && raw.formatVersion > 2) {
     throw new ModelFileError('This model file was made by a newer version of fasttree. Update fasttree, or open the file with the version that made it.');
   }
-  if (raw.formatVersion !== 1) throw new ModelFileError(NOT_FASTTREE);
+  if (raw.formatVersion !== 1 && raw.formatVersion !== 2) throw new ModelFileError(NOT_FASTTREE);
   if (raw.engine !== 'xgboost' && raw.engine !== 'lightgbm') throw bad('the engine (xgboost or lightgbm) is missing or unknown.');
   if (!isStr(raw.engineVersion)) throw bad('the engine version is missing.');
   const schema = parseSchema(raw.schema);
@@ -301,9 +313,21 @@ export function parseModelFile(text: string): ModelFile {
     if (b.weights !== undefined && (!Array.isArray(b.weights) || b.weights.length !== schema.classLabels.length || !b.weights.every((w) => isNum(w) && w >= 0 && w <= 1))) throw bad('the second model of the mix is not valid.');
     blend = { engine: b.engine, engineVersion: b.engineVersion, nativeModel: b.nativeModel, params: { ...(b.params as Params) }, rounds: b.rounds, weight: b.weight, ...(b.weights !== undefined ? { weights: [...(b.weights as number[])] } : {}) };
   }
+  let members: ModelMember[] | null = null;
+  if (raw.members !== undefined) {
+    const wrong = () => bad('the list of models to average is not valid.');
+    const list = raw.members;
+    if (raw.formatVersion !== 2 || blend || schema.forecast || !Array.isArray(list) || list.length < 2) throw wrong();
+    members = list.map((x: unknown): ModelMember => {
+      if (!isObj(x) || (x.engine !== 'xgboost' && x.engine !== 'lightgbm') || !isStr(x.text) || x.text === '' || !isNum(x.weight) || x.weight <= 0 || x.weight > 1) throw wrong();
+      if (many) listOf(x.text, many.n, many.what);
+      return { engine: x.engine, text: x.text, weight: x.weight };
+    });
+    if (members[0]!.text !== raw.nativeModel || members[0]!.engine !== raw.engine || Math.abs(members.reduce((n, x) => n + x.weight, 0) - 1) > 1e-6) throw wrong();
+  } else if (raw.formatVersion === 2) throw bad('the list of models to average is missing.');
   return {
     format: 'fasttree-model',
-    formatVersion: 1,
+    formatVersion: raw.formatVersion,
     engine: raw.engine,
     engineVersion: raw.engineVersion,
     schema,
@@ -313,6 +337,7 @@ export function parseModelFile(text: string): ModelFile {
     createdAt: raw.createdAt,
     nativeModel: raw.nativeModel,
     ...(blend ? { blend } : {}),
+    ...(members ? { members } : {}),
   };
 }
 
@@ -328,7 +353,7 @@ export function modelFileName(m: ModelFile): string {
 export function rawModelDownload(m: ModelFile): { filename: string; text: string; note: string } {
   const several = m.schema.task === 'multilabel';
   const stepped = m.schema.forecast?.steps;
-  const filename = m.blend
+  const filename = m.blend || m.members
     ? `${safeTarget(m)}.mix.json`
     : several
       ? `${safeTarget(m)}.${m.engine}-labels.json`
@@ -433,6 +458,13 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
     }
     const text = JSON.stringify({ models: [{ engine: m.engine, weight: m.blend.weight, model: m.nativeModel }, { engine: m.blend.engine, weight: 1 - m.blend.weight, model: m.blend.nativeModel }] });
     return { filename, text, note: lines.join('\n') };
+  }
+  if (m.members) {
+    lines.push(
+      '', `This is the average of ${m.members.length} models of the same kind (the same settings, trained with different seeds). The file is JSON: {"models": [{"engine", "weight", "model"}, ...]}. Give each model the same columns and add up weight x output.`,
+      'Everything above (lists of models, the correction, the cut-off) applies to the averaged output.',
+    );
+    return { filename, text: JSON.stringify({ models: m.members.map((x) => ({ engine: x.engine, weight: x.weight, model: x.text })) }), note: lines.join('\n') };
   }
   return { filename, text: m.nativeModel, note: lines.join('\n') };
 }
