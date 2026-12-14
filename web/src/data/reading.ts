@@ -1,7 +1,7 @@
 // How a file's cells are read beyond plain text: numbers written with a decimal comma, and dates.
 // Both are decided per column when a file is loaded. A model remembers the decisions made for its
 // training file, so a later file is read the same way even when its own cells are ambiguous.
-import { isMissing, parseNumber } from './detect';
+import { isMissing, numbersOf, parseNumber } from './detect';
 import type { Table } from './csv';
 
 export type DateOrder = 'ymd' | 'dmy' | 'mdy';
@@ -40,6 +40,16 @@ export function usesDecimalComma(cells: string[]): boolean {
   let comma = 0;
   let withDecimals = 0;
   let plain = 0;
+  // Most columns are plain numbers: say no from one cheap pass, before any pattern is matched.
+  const nums = numbersOf(cells);
+  for (let i = 0; i < cells.length; i++) {
+    if (isMissing(cells[i]!)) continue;
+    present++;
+    if (nums[i]! === nums[i]!) plain++;
+  }
+  if (present === 0 || plain >= SHARE * present) return false;
+  present = 0;
+  plain = 0;
   for (const cell of cells) {
     if (isMissing(cell)) continue;
     present++;

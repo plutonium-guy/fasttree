@@ -1,6 +1,6 @@
 import type { Task } from '../types';
 import type { Table } from './csv';
-import { classLabelsOf, isMissing, labelsOfCell, parseNumber, severalLabels, usableLabels, MAX_LABELS, MIN_LABEL_ROWS } from './detect';
+import { classLabelsOf, isMissing, labelsOfCell, numbersOf, parseNumber, severalLabels, usableLabels, MAX_LABELS, MIN_LABEL_ROWS } from './detect';
 import type { ForecastSpec } from './forecast';
 import type { Reading } from './reading';
 import type { Fold } from './split';
@@ -244,11 +244,12 @@ export function withBalance(e: Encoded, s: Schema): Encoded {
 
 /** The median of the column's numbers, written plainly; null when it has none. */
 function middleNumber(col: string[]): string | null {
+  const nums = numbersOf(col);
   const all = new Float64Array(col.length);
   let n = 0;
-  for (const c of col) {
-    const v = parseNumber(c);
-    if (!Number.isNaN(v)) all[n++] = v;
+  for (let i = 0; i < nums.length; i++) {
+    const v = nums[i]!;
+    if (v === v) all[n++] = v;
   }
   if (n === 0) return null;
   const values = all.subarray(0, n).sort();
@@ -290,8 +291,16 @@ function featureMatrix(t: Table, s: Schema, keep: ArrayLike<number> | null, rows
       catIdx.push(c);
       map = new Map((f.categories ?? []).map((v, i) => [v, i]));
     }
+    const nums = map ? null : numbersOf(col);
     for (let r = 0; r < rows; r++) {
-      const cell = col[keep ? keep[r]! : r] ?? '';
+      const at = keep ? keep[r]! : r;
+      if (nums) {
+        const v = at < nums.length ? nums[at]! : NaN;
+        if (v !== v && !isMissing(col[at] ?? '')) unparsedNumbers++;
+        x[r * cols + c] = v;
+        continue;
+      }
+      const cell = col[at] ?? '';
       let v = NaN;
       if (!isMissing(cell)) {
         if (map) {
