@@ -65,6 +65,9 @@ export function dateOrderOf(cells: string[]): DateOrder | null {
   let firstOver12 = false;
   let secondOver12 = false;
   let slashes = 0;
+  // Once more than a tenth of all cells are not dates, neither share can reach DATE_SHARE.
+  const most = (1 - DATE_SHARE) * cells.length;
+  let other = 0;
   for (const cell of cells) {
     if (isMissing(cell)) continue;
     present++;
@@ -74,7 +77,10 @@ export function dateOrderOf(cells: string[]): DateOrder | null {
       continue;
     }
     const m = XXY_RE.exec(s);
-    if (!m) continue;
+    if (!m) {
+      if (++other > most) return null;
+      continue;
+    }
     xxy++;
     if (Number(m[1]) > 12) firstOver12 = true;
     if (Number(m[3]) > 12) secondOver12 = true;

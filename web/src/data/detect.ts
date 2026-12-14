@@ -23,7 +23,38 @@ export interface ColumnInfo {
 const MISSING = new Set(['', 'na', 'n/a', 'nan', 'null', 'none']);
 
 export function isMissing(cell: string): boolean {
+  // Quick answers for the usual cells, the same as the full test below: no missing word starts
+  // with a digit or is longer than 4 letters once the spaces around it are gone.
+  const n = cell.length;
+  if (n > 0) {
+    const first = cell.charCodeAt(0);
+    if (first >= 48 && first <= 57) return false;
+    const last = cell.charCodeAt(n - 1);
+    if (n > 4 && first > 32 && first < 127 && last > 32 && last < 127) return false;
+  }
   return MISSING.has(cell.trim().toLowerCase());
+}
+
+/**
+ * The value of a cell written as a plain decimal (`12`, `-3.5`, `.25`, `7.`), or undefined when it
+ * holds anything else. Such a cell reads the same by `Number` as by the full rules of `parseNumber`.
+ */
+function plainDecimal(cell: string): number | undefined {
+  const n = cell.length;
+  let i = 0;
+  const c0 = cell.charCodeAt(0);
+  if (c0 === 43 || c0 === 45) i = 1; // + or -
+  let digits = 0;
+  let dots = 0;
+  for (; i < n; i++) {
+    const c = cell.charCodeAt(i);
+    if (c >= 48 && c <= 57) digits++;
+    else if (c === 46 && dots === 0) dots++;
+    else return undefined;
+  }
+  if (digits === 0) return undefined;
+  const v = Number(cell);
+  return Number.isFinite(v) ? v : NaN;
 }
 
 /**
@@ -38,6 +69,8 @@ const NUM_RE = /^([+-]?)([$€£₹¥]?)([+-]?)(?:([1-9]\d{0,2}(?:,\d{3})+(?:\.\
  * groups. A decimal comma (`3,5`) is not supported.
  */
 export function parseNumber(cell: string): number {
+  const quick = plainDecimal(cell);
+  if (quick !== undefined) return quick;
   if (isMissing(cell)) return NaN;
   const m = NUM_RE.exec(cell.trim());
   if (!m) return NaN;

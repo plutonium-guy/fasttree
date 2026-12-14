@@ -244,14 +244,15 @@ export function withBalance(e: Encoded, s: Schema): Encoded {
 
 /** The median of the column's numbers, written plainly; null when it has none. */
 function middleNumber(col: string[]): string | null {
-  const values: number[] = [];
+  const all = new Float64Array(col.length);
+  let n = 0;
   for (const c of col) {
     const v = parseNumber(c);
-    if (!Number.isNaN(v)) values.push(v);
+    if (!Number.isNaN(v)) all[n++] = v;
   }
-  if (values.length === 0) return null;
-  values.sort((a, b) => a - b);
-  return String(Number(values[(values.length - 1) >> 1]!.toPrecision(6)));
+  if (n === 0) return null;
+  const values = all.subarray(0, n).sort();
+  return String(Number(values[(n - 1) >> 1]!.toPrecision(6)));
 }
 
 /** The made columns among `names`, with any they are made from in turn, in the order they must be made. */
