@@ -26,3 +26,4 @@ web/profile-current.json
 
 # agent worktrees
 /.claude/worktrees/
+web/unslop/
