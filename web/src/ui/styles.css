@@ -21,6 +21,20 @@
   --warn-ink: #f4d58a;
   --error-bg: #3d1d1d;
   --error-ink: #ffb4b4;
+  /* Good and bad, kept for what is plainly one or the other (how good a model is). A direction
+     (up, down, higher) is neither, so it uses --up and --down. Every use pairs the colour with a
+     shape and words. */
+  --good: #4cc38a;
+  --good-soft: #16291f;
+  --good-ink: #8fe3b6;
+  --fine: #a6d46a;
+  --fair: #e7a93b;
+  --bad: #f07a7a;
+  --bad-soft: #361c1f;
+  --bad-ink: #ffb4b4;
+  --on-level: #0b1f14;
+  --up: var(--action);
+  --down: var(--muted);
   --radius: 12px;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
@@ -50,6 +64,15 @@
   --warn-ink: #6a4500;
   --error-bg: #fde8e8;
   --error-ink: #8a1c1c;
+  --good: #1d7a4b;
+  --good-soft: #e3f4ea;
+  --good-ink: #145c37;
+  --fine: #4d8a1f;
+  --fair: #b06a00;
+  --bad: #c4383a;
+  --bad-soft: #fde8e8;
+  --bad-ink: #8a1c1c;
+  --on-level: #ffffff;
 }
 
 * {
@@ -1362,8 +1385,25 @@ fieldset.known legend { font-weight: 400; margin-bottom: 4px; }
 .verdict { display: flex; flex-wrap: wrap; gap: 12px 32px; align-items: flex-start; }
 .verdict-words { flex: 1 1 28rem; min-width: 0; }
 .verdict h2 { font-size: clamp(32px, 3.6vw, 40px); font-weight: 500; letter-spacing: -0.02em; margin: 0 0 4px; }
-.verdict[data-level='good'] h2, .verdict[data-level='useful'] h2 { display: inline-block; background: linear-gradient(transparent 62%, var(--mark) 62%, var(--mark) 92%, transparent 92%); padding: 0 0.12em; margin-left: -0.12em; }
-.verdict[data-level='useful'] h2 { background: linear-gradient(transparent 80%, var(--mark) 80%, var(--mark) 92%, transparent 92%); }
+/* The level at a glance: a badge whose shape differs per level, and where it sits on a four-step scale. */
+.verdict { --level: var(--fine); }
+.verdict[data-level='good'] { --level: var(--good); }
+.verdict[data-level='weak'] { --level: var(--fair); }
+.verdict[data-level='none'] { --level: var(--bad); }
+.verdict-head { display: flex; align-items: center; gap: 12px; }
+.verdict-head h2 { margin: 0; }
+.verdict-badge { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--level); color: var(--on-level); font-size: 24px; }
+.verdict-badge .icon { stroke-width: 2.2; }
+.verdict-badge .icon-star path { fill: currentColor; stroke-width: 1.2; }
+.meter { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; width: min(24rem, 100%); margin: 12px 0 8px; }
+.meter > span { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.meter > span::before { content: ''; display: block; height: 8px; margin-top: 4px; border-radius: 4px; background: var(--step); opacity: 0.3; }
+.meter > span.is-on { color: var(--ink); font-weight: 600; }
+.meter > span.is-on::before { height: 12px; margin-top: 0; opacity: 1; }
+.meter .is-none { --step: var(--bad); }
+.meter .is-weak { --step: var(--fair); }
+.meter .is-useful { --step: var(--fine); }
+.meter .is-good { --step: var(--good); }
 .verdict-why { font-size: 18px; }
 .verdict p { margin: 4px 0; }
 .tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin: 16px 0; }

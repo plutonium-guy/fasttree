@@ -93,6 +93,28 @@ function Against({ state }: { state: AppState }) {
   );
 }
 
+type Level = NonNullable<ReturnType<typeof verdict>>['level'];
+const LEVELS: { level: Level; name: string }[] = [
+  { level: 'none', name: 'Guessing' },
+  { level: 'weak', name: 'Weak' },
+  { level: 'useful', name: 'Useful' },
+  { level: 'good', name: 'Good' },
+];
+/** A different shape for each level, so the colour is never the only sign. */
+const LEVEL_ICONS = { none: 'cross', weak: 'alert', useful: 'check', good: 'star' } as const;
+
+/** Where the model sits on the four steps from guessing to good. */
+function LevelMeter({ level }: { level: Level }) {
+  const at = LEVELS.findIndex((l) => l.level === level);
+  return (
+    <div class="meter" data-testid="verdict-meter" role="img" aria-label={`Step ${at + 1} of 4, from guessing to good: ${LEVELS[at]!.name}`}>
+      {LEVELS.map((l, i) => (
+        <span key={l.level} class={`is-${l.level}${i === at ? ' is-on' : ''}`}>{l.name}</span>
+      ))}
+    </div>
+  );
+}
+
 /** The finished model: the verdict first, then what it can do, and everything behind it. */
 export function Results({ state, dispatch, onRevise }: { state: AppState; dispatch: Dispatch; onRevise: () => void }) {
   const rows = leaderboard(state);
@@ -107,7 +129,15 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
     <section class="results" aria-labelledby="step-results">
       <header class="verdict" data-level={said?.level ?? 'useful'} data-testid="verdict">
         <div class="verdict-words">
-          <h2 id="step-results">{said?.title ?? 'Your model is ready'}</h2>
+          <div class="verdict-head">
+            {said && (
+              <span class="verdict-badge" aria-hidden="true">
+                <Icon name={LEVEL_ICONS[said.level]} />
+              </span>
+            )}
+            <h2 id="step-results">{said?.title ?? 'Your model is ready'}</h2>
+          </div>
+          {said && <LevelMeter level={said.level} />}
           {said && <p class="verdict-why">{said.why}</p>}
           {range && <p class="verdict-range" data-testid="range">{range}</p>}
           {said && <p class="verdict-next"><strong>Next:</strong> {said.next}</p>}
