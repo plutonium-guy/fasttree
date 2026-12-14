@@ -17,7 +17,8 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
   const pace = measurePace(t.attempts, BUDGET_MS[t.effort] - t.msLeft, t.workers);
   const estimate = t.phase === 'tuning' && !state.hand.on && t.stoppedIn === null && t.attempts.length + t.workers + 2 >= t.trial ? finishSentence(t.msLeft, pace) : null;
   const figures = [
-    { label: `Best ${p.metric} so far`, value: p.best === null ? '–' : String(p.best) },
+    // The search's own score, not the one the verdict gives afterwards: said, so the two numbers do not puzzle.
+    { label: 'Best score so far', value: p.best === null ? '–' : String(p.best), note: `${p.metric}: lower is better. The final check comes after.` },
     { label: 'Settings tried', value: p.trial.toLocaleString('en-US') },
     { label: 'Trying now', value: p.engine ?? '–' },
     { label: 'Processor cores', value: String(Math.max(1, t.workers)) },
@@ -71,6 +72,7 @@ export function TrainingPanel({ state, dispatch }: { state: AppState; dispatch: 
             <dt>{f.label}</dt>
             <dd>
               <span class="tile-value">{f.value}</span>
+              {'note' in f && f.note && <span class="tile-note">{f.note}</span>}
             </dd>
           </div>
         ))}

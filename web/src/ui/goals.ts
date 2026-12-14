@@ -152,8 +152,16 @@ export function rangeWords(s: AppState): string | null {
   const show = (v: number): string => (r.metric === 'mae' ? plainNumber(v) : `${Math.round(v * 100)}%`);
   const what = r.metric === 'mae' ? 'off by' : 'right';
   const between = show(r.low) === show(r.high) ? `about ${show(r.low)}` : `${show(r.low)} to ${show(r.high)}`;
-  const swing = r.repeats && show(r.repeats.low) !== show(r.repeats.high) ? ` Trained again on ${r.repeats.times} other splits of the rows it got ${show(r.repeats.low)} to ${show(r.repeats.high)}.` : '';
-  return `On other rows like these, expect ${what} ${between}${r.metric === 'mae' ? ' on average' : ' of the time'}.${swing}`;
+  const did = r.metric === 'mae' ? 'it was off by' : 'it was right';
+  const swing = r.repeats && show(r.repeats.low) !== show(r.repeats.high) ? ` Trained and checked ${r.repeats.times} more times on other splits of the rows, ${did} ${show(r.repeats.low)} to ${show(r.repeats.high)}${r.metric === 'mae' ? '' : ' of the time'}.` : '';
+  // The band of a small file comes from every row; the score above from the few set aside. When
+  // the two disagree, say which to go by rather than leave the person to wonder.
+  const top = s.results[0];
+  const headline = r.metric === 'mae' ? top?.scores.mae : top?.scores.accuracy;
+  const aside = top?.checkedOn?.rows;
+  const outside = r.repeats && headline !== undefined && Number.isFinite(headline) && (headline < r.low || headline > r.high) && show(headline) !== show(r.low) && show(headline) !== show(r.high);
+  const which = outside ? ` The score above comes from only ${aside ? `${aside.toLocaleString('en-US')} rows` : 'the rows'} set aside, so it moves more; this range is the steadier guide.` : '';
+  return `On other rows like these, expect ${what} ${between}${r.metric === 'mae' ? ' on average' : ' of the time'}.${swing}${which}`;
 }
 
 export type PipePart = 'rows' | 'columns' | 'goal' | 'engines' | 'check' | 'time';

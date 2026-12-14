@@ -567,6 +567,11 @@ function toErrorResponse(e: unknown, schema: Schema | null): Response {
     // A several-labels split error is about the rarest label, already named in the message.
     return { type: 'error', message: schema && schema.task !== 'multilabel' ? describeSplitError(e, schema.classLabels) : message, fatal: false };
   }
+  // The libraries speak in their own terms ("model buffer is empty"): put those in a sentence that
+  // says what still holds and what to do. Messages already written for people pass as they are.
+  if (e instanceof EngineError && !/^[A-Z].*[.!?]$/s.test(message)) {
+    return { type: 'error', message: `The training library stopped with an error (“${message}”). Your file and choices are still here: press Train to try again.`, fatal: false };
+  }
   if (e instanceof CsvError || e instanceof ModelFileError || e instanceof EngineError || e instanceof RequestError) {
     return { type: 'error', message, fatal: false };
   }
