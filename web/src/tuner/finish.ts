@@ -23,6 +23,8 @@ export interface Candidate {
   result: EngineResult;
   schema: Schema;
   blend?: BlendPart;
+  /** Texts of the same model trained with other seeds, to be averaged with `result.modelText` (see `seedAverage`). */
+  seeds?: string[];
   checkedOn: CheckedOn;
   /** Its answers for the test rows (corrected chances), rows * outputs. */
   testPred?: Float64Array;
@@ -40,6 +42,8 @@ export interface FinishContext {
   /** Set when the rows set aside are the latest by date. */
   latest?: { column: string; from: string };
   seed: number;
+  /** Time left for training extra seeds of the winning settings. Absent or 0: none are trained. */
+  seedBudgetMs?: number;
   ctl: { now(): number; yieldToEvents(): Promise<void>; stopped(): boolean };
   onStep(note: string): void;
 }
@@ -156,6 +160,61 @@ function normalised(v: number[]): number[] {
   let sum = 0;
   for (const x of v) sum += x;
   return sum > 0 ? v.map((x) => x / sum) : v;
+}
+
+/** Seed averaging is skipped when rows x columns pass this: each extra seed costs a full training (and 5 more on the folds to check it). */
+export const SEED_MAX_CELLS = 1_000_000;
+/** Extra seeds trained and averaged with the main one. */
+const EXTRA_SEEDS = 2;
+
+/**
+ * Trains `EXTRA_SEEDS` more seeds of `r`'s settings. They are first tried on the search's own validation rows
+ * (trained on each fold's training rows, averaged with the answers `r.oof` already holds); they are kept,
+ * as texts trained on every row, only when that is at least as good as one seed. Null: not kept, or out of
+ * time, rows or columns too many, or several labels.
+ */
+async function seedAverage(engine: Engine, r: EngineResult, c: FinishContext, targets: ReturnType<typeof validTargets>): Promise<string[] | null> {
+  const { task, numClass, dev } = c;
+  const folds = dev.folds ?? [];
+  const budget = c.seedBudgetMs ?? 0;
+  if (budget <= 0 || task === 'multilabel' || folds.length === 0 || !r.oof || r.oof.length !== targets.length) return null;
+  if (c.all.rows * c.all.cols > SEED_MAX_CELLS) return null;
+  const t0 = c.ctl.now();
+  const out = () => c.ctl.stopped() || c.ctl.now() - t0 >= budget;
+  const numOutputs = outputsOf(task, numClass);
+  const seeds = Array.from({ length: EXTRA_SEEDS }, (_, k) => c.seed + 1 + k);
+  c.onStep('Trying more seeds of the best settings');
+  let single = 0;
+  let averaged = 0;
+  for (const [i, f] of folds.entries()) {
+    const train = subset(dev, f.train);
+    const valid = subset(dev, f.valid);
+    const sum = Float64Array.from(r.oof[i]!);
+    for (const seed of seeds) {
+      if (out()) return null;
+      await c.ctl.yieldToEvents();
+      const fit = await refitModel(engine, r.engine, train, task, numClass, r.params, r.rounds, seed, c.ctl);
+      const m = openText(engine, r.engine, fit.modelText, task, numClass);
+      try {
+        const raw = m.ask({ x: valid.x, rows: valid.rows, cols: valid.cols, catIdx: valid.catIdx }).raw;
+        for (let j = 0; j < sum.length; j++) sum[j]! += raw[j]!;
+      } finally {
+        m.free();
+      }
+    }
+    const mean = sum.map((v) => v / (seeds.length + 1));
+    const t = targets[i]!;
+    single += lossOf(task, t.y, r.oof[i]!, numOutputs, t.weights);
+    averaged += lossOf(task, t.y, mean, numOutputs, t.weights);
+  }
+  if (!(averaged <= single)) return null;
+  const texts: string[] = [];
+  for (const seed of seeds) {
+    if (out()) return null;
+    await c.ctl.yieldToEvents();
+    texts.push((await refitModel(engine, r.engine, c.all, task, numClass, r.params, r.rounds, seed, c.ctl)).modelText);
+  }
+  return texts;
 }
 
 /** `results` best first, as the search returns them. Returns what to keep, best first. */
@@ -320,8 +379,10 @@ export async function finish(engine: Engine, results: EngineResult[], c: FinishC
       ...(mixed.testPred ? { testPred: mixed.testPred } : {}),
     });
   }
+  // The best single-library model, when time remains, averages several seeds.
+  const seeds = finals.length > 0 && haveOof ? await seedAverage(engine, drafts[0]!.result, c, targets) : null;
   drafts.forEach((d, i) => {
-    out.push({ result: finals[i]!, schema: schemaWith(d.cal), checkedOn, ...(d.testPred ? { testPred: d.testPred } : {}) });
+    out.push({ result: finals[i]!, schema: schemaWith(d.cal), checkedOn, ...(i === 0 && seeds ? { seeds } : {}), ...(d.testPred ? { testPred: d.testPred } : {}) });
   });
   return out;
 }

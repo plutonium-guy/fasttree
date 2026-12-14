@@ -51,7 +51,13 @@ function calibrate(p, c) {
 /** The model's answers for one encoded row: one number (regression, two answers) or one chance per class. */
 function rawAnswers(model, x) {
   var out = partAnswers(model.parts[0], x);
-  if (model.parts[1]) {
+  if (model.average) {
+    out = out.map(function (v) { return v * model.average[0]; });
+    for (var j = 1; j < model.parts.length; j++) {
+      var more = partAnswers(model.parts[j], x);
+      out = out.map(function (v, k) { return v + model.average[j] * more[k]; });
+    }
+  } else if (model.parts[1]) {
     var other = partAnswers(model.parts[1], x), sh = model.shares;
     out = out.map(function (v, k) { var s = sh[k % sh.length]; return s * v + (1 - s) * other[k]; });
     if (model.task === 'multiclass') { var t = out.reduce(function (a, b) { return a + b; }, 0); if (t > 0) out = out.map(function (v) { return v / t; }); }
