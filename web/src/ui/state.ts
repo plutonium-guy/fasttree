@@ -38,6 +38,7 @@ export type UiEvent =
   | { type: 'effortChosen'; effort: Effort }
   /** Weight rare answers up in the next training. */
   | { type: 'balanceToggled'; checked: boolean }
+  | { type: 'repeatableToggled'; checked: boolean }
   /** Predict this yes/no column together with the chosen one. */
   | { type: 'alsoToggled'; name: string; checked: boolean }
   /** Two answers: give the second answer from this chance (0..1) on. */
@@ -123,6 +124,7 @@ interface Snapshot {
   kinds: Record<string, FeatureKind>;
   effort: Effort;
   balance: boolean;
+  repeatable: boolean;
   forecast: ForecastSetup;
   rules: Record<string, 1 | -1>;
   testBy: string | null;
@@ -187,6 +189,7 @@ export interface SavedSession {
   effort: Effort;
   /** Absent in sessions kept by an older version. */
   balance?: boolean;
+  repeatable?: boolean;
   also?: string[];
   forecast?: ForecastSetup;
   rules?: Record<string, 1 | -1>;
@@ -258,6 +261,8 @@ export interface AppState {
   effort: Effort;
   /** Rare answers are weighted up in the next training. */
   balance: boolean;
+  /** Train so the same data gives the same model on any computer (at most 4 cores). */
+  repeatable: boolean;
   /** Other yes/no columns predicted together with the target; any makes it a several-labels task. */
   also: string[];
   forecast: ForecastSetup;
@@ -328,6 +333,7 @@ export const initialState: AppState = {
   kinds: {},
   effort: 'balanced',
   balance: false,
+  repeatable: false,
   also: [],
   forecast: { on: false, date: null, series: null, horizon: 7, known: [] },
   rules: {},
@@ -949,6 +955,9 @@ function onUi(state: AppState, e: UiEvent): AppState {
       // Uses the data the worker holds: only for the model trained here.
       if (!canPredict(s) || s.useLoaded || !s.csv || !s.models[0]?.schema.forecast) return s;
       return { ...s, busy: 'predict', prediction: null, error: null, outbox: [{ type: 'forecast', modelIndex: 0 }] };
+    case 'repeatableToggled':
+      if (s.training !== null) return s;
+      return { ...s, repeatable: e.checked };
     case 'balanceToggled':
       if (s.training !== null) return s;
       return { ...s, balance: e.checked };
@@ -1010,6 +1019,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         outbox: [{
           type: 'train', target: s.target, task: forecast?.what === 'direction' ? 'binary' : task, features: featureChoices(s), effort: s.effort,
           ...(s.balance && task !== 'regression' ? { balance: true } : {}),
+          ...(s.repeatable ? { repeatable: true } : {}),
           ...(also.length > 0 ? { labelColumns: [s.target, ...also] } : {}),
           ...(forecast ? { forecast } : {}),
           ...(Object.keys(rules).length > 0 ? { monotone: rules } : {}),
@@ -1068,6 +1078,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         pending: { filter: v.filter, restore: { target: v.target, task: v.task, also: v.also ?? [], checked: v.checked, kinds: v.kinds } },
         effort: v.effort,
         balance: v.balance === true,
+        repeatable: v.repeatable === true,
         forecast: v.forecast ?? initialState.forecast,
         rules: v.rules ?? {},
         testBy: typeof v.testBy === 'string' ? v.testBy : null,
@@ -1146,13 +1157,13 @@ function aboutRun(s: AppState, m: ModelFile | undefined): string {
 const UNDO_LABELS: Partial<Record<UiEvent['type'], string>> = {
   targetChosen: 'the column to predict', goalChosen: 'the suggestion', taskChosen: 'the kind of prediction', wayChosen: 'the kind of prediction',
   featureToggled: 'the columns', kindChosen: 'the columns', effortChosen: 'the search time', ruleChosen: 'the rules', testByChosen: 'the rows for checking',
-  forecastChanged: 'the forecast', balanceToggled: 'rare answers', alsoToggled: 'the other columns to predict', enginesChosen: 'the libraries', handChanged: 'the settings',
+  forecastChanged: 'the forecast', balanceToggled: 'rare answers', repeatableToggled: 'the repeatable result', alsoToggled: 'the other columns to predict', enginesChosen: 'the libraries', handChanged: 'the settings',
   filterApplied: 'the row filter', recipeChanged: 'the data', fixPressed: 'the data',
 };
 
 function snapshotOf(s: AppState, label: string, key: string): Snapshot {
-  const { target, task, also, checked, kinds, effort, balance, forecast, rules, testBy, engines, hand, filter, recipe, current } = s;
-  return { label, key, target, task, also, checked, kinds, effort, balance, forecast, rules, testBy, engines, hand, filter, recipe, current };
+  const { target, task, also, checked, kinds, effort, balance, repeatable, forecast, rules, testBy, engines, hand, filter, recipe, current } = s;
+  return { label, key, target, task, also, checked, kinds, effort, balance, repeatable, forecast, rules, testBy, engines, hand, filter, recipe, current };
 }
 
 /** What the next undo takes back, or null. */
@@ -1288,7 +1299,7 @@ export function sessionToSave(s: AppState): SavedSession | null {
   if (!s.csv || !s.source || !s.current || s.fileName === null || s.busy !== null || s.training !== null) return null;
   return {
     fileName: s.fileName, source: s.source, current: s.current, filter: s.filter, reading: s.csv.reading,
-    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort, balance: s.balance, also: s.also, forecast: s.forecast, testBy: s.testBy, rules: s.rules,
+    target: s.target, task: s.task, checked: s.checked, kinds: s.kinds, effort: s.effort, balance: s.balance, repeatable: s.repeatable, also: s.also, forecast: s.forecast, testBy: s.testBy, rules: s.rules,
     results: s.results, models: s.models, resultTask: s.resultTask, droppedRows: s.droppedRows, trainedOn: s.trainedOn,
     recipe: s.recipe, engines: s.engines, hand: s.hand, runs: s.runs, run: s.run, attempts: s.attempts,
   };

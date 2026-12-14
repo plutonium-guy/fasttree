@@ -287,6 +287,11 @@ function Training({ state, dispatch, locked }: { state: AppState; dispatch: Disp
           ))}
         </fieldset>
       )}
+      <label class="switch" title="Uses at most 4 cores, so training may be slower on big computers.">
+        <input id="repeatable" type="checkbox" data-testid="repeatable-toggle" checked={state.repeatable} disabled={locked} onChange={(e) => dispatch({ type: 'repeatableToggled', checked: e.currentTarget.checked })} />
+        Same result on every computer
+      </label>
+      <p class="hint">Uses at most 4 cores, so training may be slower on big computers.</p>
     </section>
   );
 }

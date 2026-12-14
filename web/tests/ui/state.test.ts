@@ -833,6 +833,12 @@ describe('rare answers, more yes/no columns, and the cut-off', () => {
     expect(trainRequest(run(start(), { type: 'balanceToggled', checked: true })).balance).toBe(true);
   });
 
+  it('asks for a repeatable result only when ticked', () => {
+    expect(initialState.repeatable).toBe(false);
+    expect(trainRequest(start()).repeatable).toBeUndefined();
+    expect(trainRequest(run(start(), { type: 'repeatableToggled', checked: true })).repeatable).toBe(true);
+  });
+
   it('ticking more yes/no columns makes it a several-labels task and takes them out of the columns learned from', () => {
     const s = run(start(), { type: 'alsoToggled', name: 'late', checked: true }, { type: 'alsoToggled', name: 'size', checked: true });
     expect(s.also).toEqual(['late']); // "size" is not a yes/no column
