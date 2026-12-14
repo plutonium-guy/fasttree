@@ -82,6 +82,43 @@ export function parseNumber(cell: string): number {
   return Number.isFinite(v) ? v : NaN;
 }
 
+const numberCache = new WeakMap<string[], Float64Array>();
+/**
+ * Every cell of a column read by `parseNumber` (NaN where it is missing or not a number). Read once
+ * per column and kept while the column lives, so detection, encoding and the typical value share it.
+ * Columns are never changed after they are read, so the answer cannot go stale.
+ */
+export function numbersOf(cells: string[]): Float64Array {
+  let out = numberCache.get(cells);
+  if (!out) {
+    out = new Float64Array(cells.length);
+    for (let i = 0; i < cells.length; i++) out[i] = parseNumber(cells[i]!);
+    numberCache.set(cells, out);
+  }
+  return out;
+}
+
+/** Same as `profileNumeric` over a whole column; the distinct values are only listed when every number is whole (the only case that uses them). */
+function profileColumn(cells: string[]): NumericProfile {
+  const nums = numbersOf(cells);
+  let numeric = 0;
+  let whole = true;
+  for (let i = 0; i < nums.length; i++) {
+    const v = nums[i]!;
+    if (v !== v) continue;
+    numeric++;
+    if (whole && !Number.isInteger(v)) whole = false;
+  }
+  const texts = new Map<number, string>();
+  if (whole) {
+    for (let i = 0; i < nums.length; i++) {
+      const v = nums[i]!;
+      if (v === v && !texts.has(v)) texts.set(v, cells[i]!.trim());
+    }
+  }
+  return { numeric, whole, texts };
+}
+
 interface NumericProfile {
   numeric: number;
   whole: boolean;
@@ -131,7 +168,7 @@ export function detectColumns(t: Table): ColumnInfo[] {
     for (const cell of cells) if (!isMissing(cell)) present.push(cell.trim());
     const missing = cells.length - present.length;
     const distinctText = new Set(present).size;
-    const profile = profileNumeric(present);
+    const profile = profileColumn(cells);
     const canBeNumber = present.length > 0 && profile.numeric >= NUMERIC_SHARE * present.length;
     const mk = (kind: ColumnKind, reason: string, distinct = distinctText): ColumnInfo => ({
       name, kind, reason, distinct, missing, canBeNumber,

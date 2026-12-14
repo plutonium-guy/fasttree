@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parseCsv } from '../../src/data/csv';
-import { detectColumns } from '../../src/data/detect';
-import { buildSchema } from '../../src/data/encode';
+import { detectColumns, numbersOf } from '../../src/data/detect';
+import { buildSchema, encodeTraining } from '../../src/data/encode';
 import { dateOrderOf, dateParts, fromDecimalComma, usesDecimalComma } from '../../src/data/reading';
 
 describe('decimal comma', () => {
@@ -37,6 +37,24 @@ describe('decimal comma', () => {
     expect(plain.columns[0]).toEqual(['1,234', '5,678']);
     const forced = await parseCsv('a,b\n"1,234",x\n"5,678",y\n', { decimalComma: ['a'] });
     expect(forced.columns[0]).toEqual(['1.234', '5.678']);
+  });
+});
+
+describe('numbers read once per column', () => {
+  it('reads a decimal-comma column from its rewritten cells, not from the numbers its raw cells gave', async () => {
+    // "1,500" reads as 1500 with a thousands comma: the raw column is read (and its numbers kept) before it is rewritten.
+    const rows = Array.from({ length: 40 }, (_, i) => `${i === 0 ? '1,500' : `${i},5`};${i % 2}`);
+    const t = await parseCsv(['price;y', ...rows].join('\n'));
+    expect(t.reading?.decimalComma).toEqual(['price']);
+    const raw = t.raw!.price!;
+    const col = t.columns[t.headers.indexOf('price')]!;
+    expect(col).not.toBe(raw);
+    expect(numbersOf(raw)[0]).toBe(1500);
+    expect(numbersOf(col)[0]).toBe(1.5);
+    expect(detectColumns(t).find((c) => c.name === 'price')!.kind).toBe('numeric');
+    const s = buildSchema(t, 'y', 'binary', [{ name: 'price', kind: 'numeric' }]);
+    const e = encodeTraining(t, s);
+    expect(Array.from(e.x.subarray(0, 3))).toEqual([1.5, 1.5, 2.5]);
   });
 });
 

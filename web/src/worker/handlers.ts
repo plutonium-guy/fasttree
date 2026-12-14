@@ -177,6 +177,9 @@ export class Handlers {
             warning: sizeWarning(t.rows, req.file.size), preview, reading: t.reading ?? { decimalComma: [], dates: {} },
             checks: checkData(t, columns, recipe, removed), removed,
           });
+          // Fetch and compile the engine while the person looks at the file, so Train does not wait for it.
+          // `engine()` keeps the one promise, so training reuses this load; a failure is retried then.
+          void this.engine().catch(() => undefined);
           return;
         }
         case 'detectTask': {

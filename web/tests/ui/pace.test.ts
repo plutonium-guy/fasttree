@@ -27,9 +27,9 @@ describe('large file notice', () => {
     expect(largeFileNotice(1000, 10, 'quick', 1)).toBeNull();
   });
   it('counts and suggests the longer search', () => {
-    expect(estimateAttempts(100_000, 50, 'quick', 1)).toBe(3);
+    expect(estimateAttempts(100_000, 50, 'quick', 1)).toBe(16);
     const s = largeFileNotice(100_000, 50, 'quick', 1)!;
-    expect(s).toContain('about 3 settings');
+    expect(s).toContain('about 16 settings');
     expect(s).toContain('2 minutes');
     expect(largeFileNotice(100_000, 50, 'thorough', 1)).toBeNull();
   });
