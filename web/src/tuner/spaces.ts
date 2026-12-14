@@ -22,6 +22,8 @@ export const SPACES: Record<EngineName, ParamSpec[]> = {
     f('lambda', 0.001, 10, true),
     f('alpha', 0.001, 10, true),
     f('gamma', 0, 5),
+    // Histogram bins. Only XGBoost can take it per trial: LightGBM bins once, when the data is loaded.
+    i('max_bin', 63, 255),
   ],
   lightgbm: [
     f('learning_rate', 0.01, 0.3, true),
@@ -36,7 +38,7 @@ export const SPACES: Record<EngineName, ParamSpec[]> = {
 
 /** Library defaults. May lie outside a log range's lower bound. */
 export const DEFAULTS: Record<EngineName, Params> = {
-  xgboost: { eta: 0.3, max_depth: 6, min_child_weight: 1, subsample: 1, colsample_bytree: 1, lambda: 1, alpha: 0, gamma: 0 },
+  xgboost: { eta: 0.3, max_depth: 6, min_child_weight: 1, subsample: 1, colsample_bytree: 1, lambda: 1, alpha: 0, gamma: 0, max_bin: 256 },
   lightgbm: { learning_rate: 0.1, num_leaves: 31, min_data_in_leaf: 20, feature_fraction: 1, bagging_fraction: 1, lambda_l1: 0, lambda_l2: 0 },
 };
 

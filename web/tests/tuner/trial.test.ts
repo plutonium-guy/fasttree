@@ -26,7 +26,8 @@ function setup(opts: FakeOptions = {}) {
 const ctl = (fake: FakeEngine, over: Partial<TrialControl> = {}): TrialControl => ({
   deadline: Infinity, now: fake.now, cancelled: () => false, yieldToEvents: async () => {}, ...over,
 });
-const P = DEFAULTS.xgboost;
+// eta 0.1 gives the old patience of 50 rounds
+const P = { ...DEFAULTS.xgboost, eta: 0.1 };
 
 describe('prepareData', () => {
   it('builds one train and one valid dataset per fold and frees them all', () => {
@@ -172,5 +173,16 @@ describe('runTrial', () => {
     expect(out.state).toBe('cut');
     expect(out.curve).toHaveLength(10);
     expect(fake.boostersFreed).toBe(2);
+  });
+});
+
+import { patience } from '../../src/tuner/trial';
+describe('patience', () => {
+  it('scales with the learning rate and stays in 20..100', () => {
+    expect(patience({ eta: 0.1 })).toBe(50);
+    expect(patience({ learning_rate: 0.3 })).toBe(20);
+    expect(patience({ eta: 0.01 })).toBe(100);
+    expect(patience({ learning_rate: 0.05 })).toBe(100);
+    expect(patience({ max_depth: 3 })).toBe(50);
   });
 });
