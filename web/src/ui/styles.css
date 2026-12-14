@@ -1594,3 +1594,4 @@ fieldset.known legend { font-weight: 400; margin-bottom: 4px; }
 @media (max-width: 800px) {
   .more-list { left: 0; right: auto; min-width: min(16rem, 80vw); }
 }
+.nowrap { white-space: nowrap; }

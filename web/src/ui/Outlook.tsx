@@ -16,12 +16,12 @@ export function Outlook({ view }: { view: ForecastView }) {
             {o.what === 'direction' && a.chance !== null ? (
               <>
                 <p class="one-answer">
-                  On {a.when}, “{view.target}” will more likely be{' '}
+                  On <span class="nowrap">{a.when}</span>, “{view.target}” will more likely be{' '}
                   <strong class={`direction ${a.chance >= 0.5 ? 'is-up' : 'is-down'}`}>
                     <span aria-hidden="true">{a.chance >= 0.5 ? '▲' : '▼'} </span>
                     {a.chance >= 0.5 ? 'higher' : 'not higher'}
                   </strong>{' '}
-                  than on {a.now} ({plainNumber(a.level)}).
+                  than on <span class="nowrap">{a.now}</span>, when it was {plainNumber(a.level)}.
                 </p>
                 <div class="chance-bar" role="img" aria-label={`Chance of higher: ${Math.round(a.chance * 100)}%, of the same or lower: ${100 - Math.round(a.chance * 100)}%`}>
                   <span class="chance-up" style={{ width: `${(a.chance * 100).toFixed(1)}%` }} />
@@ -35,9 +35,9 @@ export function Outlook({ view }: { view: ForecastView }) {
               </>
             ) : (
               <p class="one-answer">
-                Between {a.now} and {a.when}, “{view.target}” will likely move by about{' '}
-                <strong>{plainNumber(a.size ?? 0)}{o.percent ? '%' : ''}</strong>, up or down, from {plainNumber(a.level)}
-                {o.percent && a.size !== null ? ` (that is ${plainNumber(Math.abs(a.level * a.size) / 100)})` : ''}.
+                Between <span class="nowrap">{a.now}</span> and <span class="nowrap">{a.when}</span>, “{view.target}” will likely move by about{' '}
+                <strong>{plainNumber(a.size ?? 0)}{o.percent ? '%' : ''}</strong>, up or down, from its last value of {plainNumber(a.level)}
+                {o.percent && a.size !== null ? ` (that is about ${plainNumber(Math.abs(a.level * a.size) / 100)})` : ''}.
               </p>
             )}
           </li>
