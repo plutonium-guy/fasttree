@@ -22,6 +22,7 @@
   --error-bg: #3d1d1d;
   --error-ink: #ffb4b4;
   --radius: 12px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
   font-family: 'Atkinson Hyperlegible Next Variable', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   font-size: 15px;
@@ -129,6 +130,7 @@ button,
   background: var(--raised);
   font-weight: 500;
   cursor: pointer;
+  transition: border-color 0.12s var(--ease), background-color 0.12s var(--ease), color 0.12s var(--ease);
 }
 
 button:hover:not(:disabled),
@@ -275,7 +277,7 @@ fieldset {
 .drop-zone {
   border: 2px dashed var(--line);
   border-radius: var(--radius);
-  transition: border-color 0.15s, background 0.15s;
+  transition: border-color 0.15s var(--ease), background-color 0.15s var(--ease);
 }
 
 .drop-over {
@@ -1434,7 +1436,7 @@ fieldset.known legend { font-weight: 400; margin-bottom: 4px; }
 @media (max-width: 800px) {
   .shell, .shell.is-shut { display: block; }
   .shell > .handle { display: none; }
-  .sidebar, .shell.is-shut .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 20; width: min(20rem, 86vw); background: var(--surface); transform: translateX(-102%); visibility: hidden; transition: transform 0.18s, visibility 0.18s; }
+  .sidebar, .shell.is-shut .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 20; width: min(20rem, 86vw); background: var(--surface); transform: translateX(-102%); visibility: hidden; transition: transform 0.2s var(--ease), visibility 0.2s; }
   .shell.is-open .sidebar { transform: none; visibility: visible; border-right: 1px solid var(--line); }
   .shell.is-open .scrim { display: block; position: fixed; inset: 0; z-index: 19; background: rgb(5 7 12 / 0.55); }
   .workbar { flex-wrap: wrap; }
