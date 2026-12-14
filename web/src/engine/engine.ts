@@ -37,7 +37,10 @@ export function autoThreads(cores = (globalThis as { navigator?: { hardwareConcu
   if (!canThread()) return 1;
   const asked = Number((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.FASTTREE_THREADS);
   if (Number.isFinite(asked) && asked >= 1) return Math.min(MAX_THREADS, Math.floor(asked));
-  return Math.max(1, Math.min(MAX_THREADS, Math.floor(cores) - 1));
+  // Build-time cap, set only by the e2e web server so parallel test workers do not fight over cores.
+  const cap = Number(import.meta.env?.VITE_FASTTREE_E2E_MAX_THREADS);
+  const most = Number.isFinite(cap) && cap >= 1 ? Math.floor(cap) : MAX_THREADS;
+  return Math.max(1, Math.min(most, Math.floor(cores) - 1));
 }
 
 /** An Engine that can also report the WASM heap size (for leak checks). */

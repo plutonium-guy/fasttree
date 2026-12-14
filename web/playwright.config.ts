@@ -36,7 +36,7 @@ export default defineConfig({
       : []),
   ],
   webServer: {
-    command: `npm run build && npx vite preview --base /fasttree/ --port ${PORT} --strictPort`,
+    command: `VITE_FASTTREE_E2E_MAX_THREADS=2 npm run build && npx vite preview --base /fasttree/ --port ${PORT} --strictPort`,
     url: BASE_URL,
     reuseExistingServer: false,
     timeout: 180_000,
