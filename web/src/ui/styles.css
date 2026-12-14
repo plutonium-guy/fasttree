@@ -264,6 +264,7 @@ fieldset {
 .start h1 {
   font-size: clamp(36px, 6vw, 52px);
   line-height: 1.05;
+  font-weight: 500;
   letter-spacing: -0.02em;
   margin: 16px 0 12px;
   max-width: 14ch;
@@ -1360,7 +1361,7 @@ fieldset.known legend { font-weight: 400; margin-bottom: 4px; }
 /* The finished model: the verdict is the headline */
 .verdict { display: flex; flex-wrap: wrap; gap: 12px 32px; align-items: flex-start; }
 .verdict-words { flex: 1 1 28rem; min-width: 0; }
-.verdict h2 { font-size: clamp(32px, 3.6vw, 40px); letter-spacing: -0.02em; margin: 0 0 4px; }
+.verdict h2 { font-size: clamp(32px, 3.6vw, 40px); font-weight: 500; letter-spacing: -0.02em; margin: 0 0 4px; }
 .verdict[data-level='good'] h2, .verdict[data-level='useful'] h2 { display: inline-block; background: linear-gradient(transparent 62%, var(--mark) 62%, var(--mark) 92%, transparent 92%); padding: 0 0.12em; margin-left: -0.12em; }
 .verdict[data-level='useful'] h2 { background: linear-gradient(transparent 80%, var(--mark) 80%, var(--mark) 92%, transparent 92%); }
 .verdict-why { font-size: 18px; }
