@@ -54,7 +54,7 @@ export function finishSentence(msLeft: number, pace: Pace): string | null {
 // (rough figure for the WASM engines; many attempts are cut short, so the typical round count is low).
 // Before any training there is nothing to measure, and a real probe would cost the time it is meant to save.
 const ROUNDS_PER_ATTEMPT = 100;
-const CELL_ROUNDS_PER_MS = 50_000;
+const CELL_ROUNDS_PER_MS = 270_000;
 /** Fewer settings than this and the search has little room to find good ones. */
 const FEW_ATTEMPTS = 40;
 
