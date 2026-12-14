@@ -348,7 +348,7 @@ export function ModelPanel({ state, dispatch }: { state: AppState; dispatch: Dis
             </>
           )}
         </div>
-        <div aria-live="polite">
+        <div aria-live="polite" class={state.target !== null ? 'detect-live' : undefined}>
           {state.target !== null && state.detecting > 0 && <p class="status">Looking at “{state.target}”…</p>}
           {d && !d.ok && state.detecting === 0 && <p class="warning">{d.error}</p>}
           {sentence && state.detecting === 0 && (
