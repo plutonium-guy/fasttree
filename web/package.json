@@ -11,6 +11,7 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "e2e:all": "RELEASE=1 playwright test",
+    "profile": "vitest run --config vitest.profile.config.ts",
     "export-models": "vitest run --config vitest.scripts.config.ts",
     "python-check": "npm run export-models && bash scripts/python_check.sh"
   },
