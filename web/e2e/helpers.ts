@@ -41,8 +41,14 @@ export { expect };
 
 export const byId = (page: Page, id: string): Locator => page.getByTestId(id);
 
+/** Opens the "More downloads" menu when `button` sits in it. */
+export async function openMenuOf(button: Locator): Promise<void> {
+  await button.evaluate((el) => { const d = el.closest('details'); if (d) d.open = true; });
+}
+
 /** Clicks `button` and returns the downloaded file's name and text. */
 export async function download(page: Page, button: Locator): Promise<{ name: string; text: string }> {
+  await openMenuOf(button);
   const [d] = await Promise.all([page.waitForEvent('download'), button.click()]);
   const stream = await d.createReadStream();
   const chunks: Buffer[] = [];

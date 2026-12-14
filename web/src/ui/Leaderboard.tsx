@@ -156,6 +156,9 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
               <Icon name="down" /> Save the model
             </button>
           )}
+          <details class="more-downloads" data-testid="more-downloads">
+            <summary><Icon name="down" /> More downloads</summary>
+            <div class="more-list" onClick={(e) => { (e.currentTarget.parentElement as HTMLDetailsElement).open = false; }}>
           {bestModel && (
             <button
               type="button"
@@ -182,6 +185,8 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
           <button type="button" data-testid="report-button" onClick={() => downloadText(`${bestModel?.schema.target.replace(/[^A-Za-z0-9_-]/g, '_') || 'model'}-report.html`, buildReport(state), 'text/html')}>
             <Icon name="down" /> Report
           </button>
+            </div>
+          </details>
         </div>
       </header>
       <Tabs

@@ -118,8 +118,8 @@ describe('rawModelDownload', () => {
   });
   it('note says whose probability a binary model gives', () => {
     const n = rawModelDownload({ ...make(), schema: { ...schema, task: 'binary', classLabels: ['no', 'yes'] } }).note;
-    expect(n).toContain('The "probability" column is the chance of "yes".');
-    expect(rawModelDownload(make()).note).not.toContain('"probability" column');
+    expect(n).toContain(`The "chance of yes" column is the model's probability of "yes".`);
+    expect(rawModelDownload(make()).note).not.toContain('column is the model');
   });
   it('note has no class labels for regression', () => {
     const n = rawModelDownload({ ...make(), schema: { ...schema, task: 'regression', classLabels: [] } }).note;

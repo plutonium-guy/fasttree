@@ -206,7 +206,7 @@ class Model:
             out["prediction"] = raw[:, 0]
         elif s["task"] == "binary":
             out["prediction"] = [labels[1] if p >= s.get("threshold", 0.5) else labels[0] for p in raw[:, 0]]
-            out["probability"] = raw[:, 0]
+            out[f"chance of {labels[1]}"] = raw[:, 0]
         elif s["task"] == "multiclass":
             out["prediction"] = [labels[k] for k in raw.argmax(axis=1)]
             for k, label in enumerate(labels):

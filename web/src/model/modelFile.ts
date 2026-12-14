@@ -399,7 +399,7 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
   }
   if (m.schema.task === 'binary') {
     const label = m.schema.classLabels[1] ?? '';
-    lines.push('', `The model outputs the probability of class 1, "${label}".`, `The "probability" column is the chance of "${label}".`);
+    lines.push('', `The model outputs the probability of class 1, "${label}".`, `The "chance of ${label}" column is the model's probability of "${label}".`);
     if (m.schema.threshold !== undefined) lines.push(`fasttree answers "${label}" from a probability of ${m.schema.threshold} on (a cut-off chosen by hand).`);
   }
   const f = m.schema.forecast;
