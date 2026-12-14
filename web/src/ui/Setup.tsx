@@ -5,6 +5,7 @@ import { DataChecks, JoinFile, MakeColumn } from './DataTools';
 import { goals } from './goals';
 import { HOLIDAY_COUNTRIES } from '../data/holidays';
 import { HowDecided } from './HowDecided';
+import { largeFileNotice } from './pace';
 import type { Effort } from '../tuner/tune';
 import type { Task } from '../types';
 import type { Dispatch } from './App';
@@ -304,6 +305,8 @@ export function ModelPanel({ state, dispatch }: { state: AppState; dispatch: Dis
   const d = state.detection;
   const effort = EFFORTS.find((e) => e.value === state.effort) ?? EFFORTS[1]!;
   const sentence = understood(state);
+  const cores = Math.min(4, Math.max(1, (typeof navigator === 'undefined' ? 1 : navigator.hardwareConcurrency || 1) - 1));
+  const bigNotice = canTrain(state) && !state.hand.on ? largeFileNotice(csv.rows, featureCount, state.effort, cores) : null;
   const more = alsoOptions(state);
   const classes = state.task !== null && state.task !== 'regression';
   const testDates = !forecasting && state.task !== null && trainingTask(state) !== 'multilabel' ? dateColumns(state).filter((c) => c !== state.target) : [];
@@ -349,6 +352,7 @@ export function ModelPanel({ state, dispatch }: { state: AppState; dispatch: Dis
             </p>
           )}
         </div>
+        {bigNotice && <p class="warning" data-testid="large-file-notice">{bigNotice}</p>}
         <p class="hint train-hint" data-testid="train-hint">
           {canTrain(state) ? (state.hand.on ? 'Ready to train with your settings.' : `Ready. Training takes ${effort.time}; you can finish early.`) : trainHint(state, featureCount)}
         </p>
