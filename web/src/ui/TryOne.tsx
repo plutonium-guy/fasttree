@@ -90,8 +90,11 @@ function Answer({ answer, target }: { answer: OneAnswer; target: string }) {
         <>
           <h4>{answer.reasonsFor !== undefined ? `Why “${answer.reasonsFor}”, the likeliest label` : 'Why this answer'}</h4>
           <p class="reasons-ends" aria-hidden="true">
-            <span class="is-down">▼ {answer.task === 'regression' ? 'lowers it' : 'away from it'}</span>
-            <span class="is-up">{answer.task === 'regression' ? 'raises it' : 'towards it'} ▲</span>
+            <span />
+            <span class="reasons-sides">
+              <span class="is-down">▼ {answer.task === 'regression' ? 'lowers it' : 'away from it'}</span>
+              <span class="is-up">{answer.task === 'regression' ? 'raises it' : 'towards it'} ▲</span>
+            </span>
           </p>
           <ul class="reasons" data-testid="one-reasons">
             {shown.map((r) => {
@@ -105,7 +108,7 @@ function Answer({ answer, target }: { answer: OneAnswer; target: string }) {
                   </span>
                   <span class="reason-value" aria-hidden="true">
                     <span class="reason-arrow">{up ? '▲' : '▼'}</span>
-                    {answer.task === 'regression' && ` ${up ? '+' : '−'}${plainNumber(Math.abs(r.amount))}`}
+                    {answer.task === 'regression' && <span>{`${up ? '+' : '−'}${plainNumber(Math.abs(r.amount))}`}</span>}
                   </span>
                 </li>
               );
