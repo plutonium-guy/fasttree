@@ -32,3 +32,6 @@ web/unslop/
 web/scripts/data/*.csv
 !web/scripts/data/Iris.csv
 web/visual/
+
+# UX walkthrough screenshots
+web/walkthrough/

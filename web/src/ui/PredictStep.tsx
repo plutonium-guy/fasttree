@@ -20,11 +20,30 @@ import { IN_FILE, WhereContext } from './where';
 import { Groups } from './Groups';
 import { activeSchema, canPredict, canUseTrainedModel, formatNumber, leaderboard, plainNumber, resultsAreStale, type AppState } from './state';
 import { DropZone, FilePicker } from './UploadStep';
+import type { XlsxJob, XlsxReply } from '../import/xlsxWorker';
 
 const LEVELS = { large: 'moved a lot', some: 'moved a little', same: 'the same', usual: 'moves as it always did' } as const;
 
 /** Rows of the answer shown on the page; the download holds them all. */
 const ANSWERS_SHOWN = 100;
+
+/** The Excel file, built in a worker of its own so the page stays responsive on a big file. */
+function excelOf(job: XlsxJob): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('../import/xlsxWorker.ts', import.meta.url), { type: 'module' });
+    const end = () => worker.terminate();
+    worker.onmessage = (e: MessageEvent<XlsxReply>) => {
+      end();
+      if (e.data.type === 'done') resolve(e.data.bytes);
+      else reject(new Error(e.data.message));
+    };
+    worker.onerror = () => {
+      end();
+      reject(new Error('The Excel file could not be made. Download the CSV instead.'));
+    };
+    worker.postMessage(job);
+  });
+}
 
 /** The answers as a table, the model's own columns marked, with the file to take away. */
 function Answers({ p, from }: { p: PredictionResult; from: string | null }) {
@@ -36,11 +55,9 @@ function Answers({ p, from }: { p: PredictionResult; from: string | null }) {
     const timer = setTimeout(() => setWriting(true), 300);
     setProblem(null);
     try {
-      const { writeXlsx } = await import('../import/xlsxWrite');
-      const rows = Papa.parse<string[]>(p.csv, { skipEmptyLines: true }).data;
       const base = (from ?? '').replace(/\.[^.]*$/, '').replace(/[\\/:*?"<>|]/g, ' ').trim();
       const word = p.forecast ? 'forecast' : 'predictions';
-      const bytes = await writeXlsx(rows, { sheetName: word === 'forecast' ? 'Forecast' : 'Predictions', highlight: p.added ?? (p.forecast ? (rows[0] ?? []).filter((h) => h.startsWith(p.forecast!.target)) : []) });
+      const bytes = await excelOf({ csv: p.csv, sheetName: word === 'forecast' ? 'Forecast' : 'Predictions', ...(p.added ? { highlight: p.added } : p.forecast ? { prefix: p.forecast.target } : {}) });
       downloadBytes(base ? `${base} ${word}.xlsx` : `${word}.xlsx`, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     } catch (e) {
       setProblem(e instanceof Error ? e.message : 'The Excel file could not be made. Download the CSV instead.');
