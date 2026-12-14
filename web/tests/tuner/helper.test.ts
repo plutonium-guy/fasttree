@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { Encoded } from '../../src/data/encode';
 import { EngineError } from '../../src/engine/types';
-import { HelperCore, RemoteHelper, helperCount, type HelperPort, type HelperRequest, type HelperResponse } from '../../src/tuner/helper';
+import { HelperCore, RemoteHelper, finishThreads, helperCount, planCores, threadsEach, threadsFor, type HelperPort, type HelperRequest, type HelperResponse } from '../../src/tuner/helper';
 import { holdoutCheck } from '../../src/tuner/metrics';
 import { DEFAULTS } from '../../src/tuner/spaces';
 import { tune, type TuneOptions } from '../../src/tuner/tune';
@@ -165,5 +165,41 @@ describe('holdoutCheck', () => {
     expect(table).toMatchObject({ kind: 'table', counts: [[1, 1], [0, 2]] });
     const multi = holdoutCheck('multiclass', [{ y: Float32Array.from([2, 0]), pred: Float64Array.from([0.1, 0.2, 0.7, 0.2, 0.5, 0.3]) }], 3);
     expect(multi).toEqual({ kind: 'table', counts: [[0, 1, 0], [0, 0, 0], [0, 0, 1]] });
+  });
+});
+
+describe('repeatable thread plan (the option)', () => {
+  it('plans the same on every machine with 4 or more cores', () => {
+    const plan = (cores: number, bytes: number, cells: number) => {
+      const c = planCores(cores);
+      const n = helperCount(c, bytes);
+      return { n, each: threadsFor(cells, threadsEach(c, 1 + n)) };
+    };
+    for (const [bytes, cells] of [[1000, 5000], [60e6, 15e6]] as const) {
+      const base = plan(4, bytes, cells);
+      for (const cores of [5, 8, 12, 64]) expect(plan(cores, bytes, cells)).toEqual(base);
+    }
+  });
+  it('keeps the small-machine plan unchanged', () => {
+    expect([1, 2, 3].map(planCores)).toEqual([1, 2, 3]);
+    expect(helperCount(planCores(3), 1000)).toBe(1);
+    expect(helperCount(planCores(2), 1000)).toBe(0);
+  });
+  it('finishing uses min(4, available) threads, and 1 where threads are absent', () => {
+    expect(finishThreads(5_000_000, 12)).toBe(4);
+    expect(finishThreads(5_000_000, 8)).toBe(4);
+    expect(finishThreads(5_000_000, 4)).toBe(4);
+    expect(finishThreads(5_000_000, 3)).toBe(3);
+    expect(finishThreads(5_000_000, 1)).toBe(1);
+    expect(finishThreads(1000, 8)).toBe(1);
+  });
+});
+
+describe('default thread plan (option off)', () => {
+  it('uses every core but one, shared out, and every thread to finish', () => {
+    expect(threadsEach(12, 1)).toBe(11);
+    expect(threadsEach(12, 3)).toBe(3);
+    expect(threadsFor(5_000_000, 12)).toBe(8);
+    expect(threadsFor(5_000_000, 3)).toBe(3);
   });
 });

@@ -19,7 +19,7 @@ import { ModelFileError, buildModelFile, parseModelFile, type ModelFile } from '
 import { forecastNext, formatValue, predictOne, predictTable, thresholdOf, whatIf, type Truth } from '../model/predict';
 import { fileColumns, writtenCells } from '../data/reading';
 import { dataWarnings } from '../data/warnings';
-import { RemoteHelper, helperCount, splitTask, threadsEach, threadsFor, type Helper, type HelperPort } from '../tuner/helper';
+import { RemoteHelper, finishThreads, helperCount, planCores, splitTask, threadsEach, threadsFor, type Helper, type HelperPort } from '../tuner/helper';
 import { BUDGETS, tune, type EngineResult, type TuneProgress } from '../tuner/tune';
 import type { Task } from '../types';
 import type { Example, Request, Response } from './protocol';
@@ -326,7 +326,9 @@ export class Handlers {
             const engine = await this.engine();
             const numClass = numClassOf(req.task, s);
             const create = this.deps.createHelper;
-            const cores = this.deps.cores ?? 1;
+            // Repeatable: planned for at most 4 cores, so the same data gives the same split of work on any machine with 4 or more.
+            const repeatable = req.repeatable === true;
+            const cores = repeatable ? planCores(this.deps.cores ?? 1) : (this.deps.cores ?? 1);
             const cells = dev.rows * dev.cols;
             // Several labels: every label has its own copy of the rows in training.
             const n = create ? helperCount(cores, dev.x.byteLength * (dev.labels?.length ?? 1)) : 0;
@@ -358,7 +360,7 @@ export class Handlers {
             for (const h of helpers) h.dispose();
             helpers.length = 0;
             // The final models train one at a time: they may have every thread.
-            engine.setThreads?.(threadsFor(cells, engine.maxThreads?.() ?? 1));
+            engine.setThreads?.(repeatable ? finishThreads(cells, engine.maxThreads?.() ?? 1) : threadsFor(cells, engine.maxThreads?.() ?? 1));
             run.phase = 'finishing';
             const candidates = await complete(engine, results);
             // Side notes about the best model: a problem here must not cost the model itself.

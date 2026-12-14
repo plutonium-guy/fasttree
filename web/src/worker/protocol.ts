@@ -33,7 +33,9 @@ export type Request =
    * `balance` weights rare answers up. `labelColumns` (several labels from several yes/no
    * columns): the columns predicted together, the target first.
    */
-  | { type: 'train'; target: string; task: Task; features: FeatureChoice[]; effort: Effort; balance?: boolean; labelColumns?: string[];
+  | { type: 'train'; target: string; task: Task; features: FeatureChoice[]; effort: Effort; balance?: boolean;
+      /** Plan the work for at most 4 cores and finish with at most 4 threads, so the same data gives the same model on any machine with 4 or more cores. */
+      repeatable?: boolean; labelColumns?: string[];
       /** A number over time: learn from the history and forecast ahead. */
       forecast?: ForecastChoice;
       /** Number columns the model must follow in one direction (a number or two answers only): 1 never lowers, -1 never raises. */

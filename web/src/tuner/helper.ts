@@ -256,6 +256,20 @@ export function threadsFor(cells: number, available: number): number {
   return Math.max(1, Math.min(most, Math.floor(available)));
 }
 
+/** From this many cores up, a run plans as if the machine had exactly this many, so results match across such machines. */
+export const REPEATABLE_CORES = 4;
+
+/** The cores a run plans its workers and threads for: the real count below `REPEATABLE_CORES`, else `REPEATABLE_CORES`. */
+export function planCores(cores: number): number {
+  const c = Math.floor(cores);
+  return c >= REPEATABLE_CORES ? REPEATABLE_CORES : Math.max(1, c);
+}
+
+/** Threads for the final models (refit, scoring): never more than `REPEATABLE_CORES`, whatever the machine. */
+export function finishThreads(cells: number, maxThreads: number): number {
+  return threadsFor(cells, Math.min(REPEATABLE_CORES, maxThreads));
+}
+
 /** Threads each of `workers` trial workers may use: every core but one, shared out. */
 export function threadsEach(cores: number, workers: number): number {
   return Math.max(1, Math.floor((Math.floor(cores) - 1) / Math.max(1, workers)));
