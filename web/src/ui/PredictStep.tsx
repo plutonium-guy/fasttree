@@ -8,6 +8,7 @@ import { DATA_ACCEPT, chooseFile } from './open';
 import { stepWords } from '../data/forecast';
 import { NextChart } from './ForecastChart';
 import { Outlook } from './Outlook';
+import { yesOf } from './tidy';
 import { TryOne } from './TryOne';
 import { downloadText } from './download';
 import type { Schema } from '../data/encode';
@@ -30,9 +31,14 @@ function Answers({ p }: { p: PredictionResult }) {
   const { columns, rows } = useMemo(() => {
     const [headers = [], ...rows] = Papa.parse<string[]>(p.csv, { preview: ANSWERS_SHOWN + 1, skipEmptyLines: true }).data;
     const added = new Set(p.added ?? (p.forecast ? headers.filter((h) => h.startsWith(p.forecast!.target)) : []));
+    // Two answers: the predicted one as a chip. Only a plain yes/no gets a tick and a cross; neither
+    // is coloured as good or bad, since a "yes" (it will break, they will leave) is often the bad one.
+    const second = p.probabilityOf;
+    const answerAt = second !== null && !p.forecast && p.added ? headers.indexOf(p.added[0]!) : -1;
     const columns = headers.map((name, j): GridColumn => {
       const cells = rows.map((r) => r[j] ?? '').filter((c) => c !== '');
       const marked = added.has(name);
+      if (j === answerAt) return { name, marked, pair: { second: second!, yes: yesOf(second!, cells.find((c) => c !== second)) } };
       return {
         name,
         marked,

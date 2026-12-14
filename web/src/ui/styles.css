@@ -1410,6 +1410,15 @@ fieldset.known legend { font-weight: 400; margin-bottom: 4px; }
 .column-pick:disabled { opacity: 1; cursor: default; }
 .grid-type { display: block; font-size: 13px; font-weight: 400; color: var(--muted); }
 .is-target .grid-type { color: inherit; }
+/* A two-answer prediction: the answer the probability is about filled, the other outlined. */
+.pred-chip { display: inline-flex; align-items: center; gap: 4px; padding: 0 8px 0 4px; border-radius: 6px; border: 1px solid var(--line-strong); line-height: 1.5; }
+.pred-chip.is-second { background: var(--action-soft); border-color: var(--action); color: var(--ink); font-weight: 600; }
+.pred-chip.is-first { background: var(--surface); color: var(--ink); }
+.pred-chip .icon { stroke-width: 2; }
+.pred-chip.is-second .icon { color: var(--action); }
+.pred-chip.is-first .icon { color: var(--muted); }
+.pred-dot { width: 8px; height: 8px; border-radius: 50%; margin: 0 2px; border: 1.5px solid var(--muted); }
+.pred-chip.is-second .pred-dot { background: var(--action); border-color: var(--action); }
 .grid-note { margin: 0; padding: 8px 16px; max-width: none; border-bottom: 1px solid var(--line); }
 .graphs-panel { padding: 12px 16px; }
 .graphs-panel h2 { font-size: 16px; }

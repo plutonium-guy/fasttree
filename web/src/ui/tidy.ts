@@ -23,3 +23,17 @@ export function tidyCell(cell: string, share = false): string {
   const digits = size >= 1000 ? 2 : size >= 1 ? 3 : 4;
   return String(Number(v.toFixed(digits)));
 }
+
+/** Words that read as yes, each with the word that reads as no; any letter case. */
+const YES_NO: [string, string][] = [['yes', 'no'], ['y', 'n'], ['true', 'false'], ['t', 'f'], ['1', '0'], ['pass', 'fail'], ['positive', 'negative'], ['on', 'off']];
+
+/** Which answer means yes, when the two answers read as yes and no. `other` may be unknown (every row got `second`). */
+export function yesOf(second: string, other: string | undefined): string | null {
+  const a = second.toLowerCase();
+  const b = other?.toLowerCase();
+  for (const [yes, no] of YES_NO) {
+    if (a === yes && (b === undefined || b === no)) return second;
+    if (a === no && (b === undefined || b === yes)) return other ?? null;
+  }
+  return null;
+}

@@ -6,7 +6,7 @@ import { Handlers } from '../../src/worker/handlers';
 import { goals, pipeline, verdict } from '../../src/ui/goals';
 import { EXAMPLES } from '../../src/ui/sample';
 import { initialState, reduce, undoLabel, type AppState } from '../../src/ui/state';
-import { tidyCell } from '../../src/ui/tidy';
+import { tidyCell, yesOf } from '../../src/ui/tidy';
 
 async function opened(text: string): Promise<AppState> {
   const h = new Handlers({ loadEngine: () => loadEngine({ quiet: true }), now: () => 0, yieldToEvents: async () => {} });
@@ -67,6 +67,16 @@ it('the top line says what will happen', async () => {
   expect(pipeline(s).map((p) => p.text)).toEqual(['500 rows', '6 columns', 'choose what to predict', 'XGBoost + LightGBM', 'search 2 min', 'check on 20%']);
   expect(verdict(s)).toBeNull();
   expect(initialState.runs).toEqual([]);
+});
+
+it('tells which of two answers means yes, only when they read as yes and no', () => {
+  expect(yesOf('yes', 'no')).toBe('yes');
+  expect(yesOf('True', 'False')).toBe('True');
+  expect(yesOf('0', '1')).toBe('1');
+  expect(yesOf('no', undefined)).toBeNull();
+  expect(yesOf('Y', undefined)).toBe('Y');
+  expect(yesOf('cat', 'dog')).toBeNull();
+  expect(yesOf('yes', 'maybe')).toBeNull();
 });
 
 it('shortens long numbers and leaves the rest alone', () => {

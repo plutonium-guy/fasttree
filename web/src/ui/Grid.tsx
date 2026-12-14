@@ -1,5 +1,6 @@
 // Rows of a table as a dense grid: numbered rows, headings that stay in view, numbers to the right.
 import type { ComponentChildren } from 'preact';
+import { Icon } from './icons';
 import { tidyCell } from './tidy';
 
 export interface GridColumn {
@@ -15,6 +16,25 @@ export interface GridColumn {
   exact?: boolean;
   /** Not used by the model. */
   faint?: boolean;
+  /** A two-answer prediction: each answer as a chip, so the two can be told apart down the column. */
+  pair?: Pair;
+}
+
+/**
+ * The two answers of a yes/no-like prediction. `yes` is the answer that means yes when the pair reads
+ * as yes and no; otherwise null, and the chips only tell the two apart. `second` is the answer the
+ * probability is the chance of.
+ */
+export interface Pair { second: string; yes: string | null }
+
+function Chip({ cell, pair }: { cell: string; pair: Pair }) {
+  const second = cell === pair.second;
+  return (
+    <span class={`pred-chip ${second ? 'is-second' : 'is-first'}`}>
+      {pair.yes !== null ? <Icon name={cell === pair.yes ? 'check' : 'cross'} /> : <span class="pred-dot" aria-hidden="true" />}
+      {cell}
+    </span>
+  );
 }
 
 export function Grid({ columns, rows, testId, label, heading }: {
@@ -49,7 +69,7 @@ export function Grid({ columns, rows, testId, label, heading }: {
                 const shown = c.numeric && !c.exact ? tidyCell(cell, c.share) : cell;
                 return (
                   <td key={c.name} class={classes[j]} title={shown === cell ? undefined : cell}>
-                    {shown}
+                    {c.pair && cell !== '' ? <Chip cell={cell} pair={c.pair} /> : shown}
                   </td>
                 );
               })}
