@@ -8,10 +8,11 @@ const RELOADED = 'fasttree-isolated-reload';
 
 export function keepForOffline(): void {
   if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return;
-  // Anything the person does first rules out the reload: it would lose what they did.
+  // Anything the person does first rules out the reload: it would lose what they did. A file being
+  // dragged in counts from the moment it enters: a reload under it would let the browser open the file.
   let touched = false;
   const touch = () => { touched = true; };
-  for (const kind of ['pointerdown', 'keydown', 'drop'] as const) window.addEventListener(kind, touch, { once: true, capture: true });
+  for (const kind of ['pointerdown', 'keydown', 'dragenter', 'drop'] as const) window.addEventListener(kind, touch, { once: true, capture: true });
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('./sw.js')
