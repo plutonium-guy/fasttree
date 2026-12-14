@@ -47,8 +47,23 @@ export interface PreparedData {
   free(): void;
 }
 
-/** Builds each fold's train/valid datasets once; every trial of this engine reuses them. */
-export function prepareData(engine: Engine, name: EngineName, e: Encoded, folds: Fold[], task: Task, numClass: number): PreparedData {
+/** Fewest training rows a fold keeps when it is sampled down. */
+const MIN_SAMPLE_ROWS = 3000;
+
+/** Evenly spaced rows of `train`, in their order (so a time order survives); all of them when sampling would not drop any. */
+export function sampleRows(train: Int32Array, fraction: number): Int32Array {
+  const n = Math.min(train.length, Math.max(MIN_SAMPLE_ROWS, Math.round(train.length * fraction)));
+  if (n >= train.length) return train;
+  const out = new Int32Array(n);
+  for (let i = 0; i < n; i++) out[i] = train[Math.floor((i * train.length) / n)]!;
+  return out;
+}
+
+/**
+ * Builds each fold's train/valid datasets once; every trial of this engine reuses them.
+ * With `sample` below 1, each fold trains on only that share of its rows (validation rows stay whole), for quick rough scores.
+ */
+export function prepareData(engine: Engine, name: EngineName, e: Encoded, folds: Fold[], task: Task, numClass: number, sample = 1): PreparedData {
   const created: Dataset[] = [];
   const free = () => {
     while (created.length) created.pop()!.free();
@@ -56,11 +71,12 @@ export function prepareData(engine: Engine, name: EngineName, e: Encoded, folds:
   try {
     const targets = targetsOf(e);
     const out = folds.flatMap((f) => {
-      const tr = takeRows(e, f.train);
+      const trainIdx = sample < 1 ? sampleRows(f.train, sample) : f.train;
+      const tr = takeRows(e, trainIdx);
       const va = takeRows(e, f.valid);
       return targets.map((t, label) => {
         const w = t.weights;
-        const train = engine.createDataset(name, tr.x, tr.rows, e.cols, pick(t.y, f.train), e.catIdx, undefined, w && pick(w, f.train));
+        const train = engine.createDataset(name, tr.x, tr.rows, e.cols, pick(t.y, trainIdx), e.catIdx, undefined, w && pick(w, trainIdx));
         created.push(train);
         // Weighted rows count the same way in the validation metric, so the search aims at what was asked for.
         const yValid = pick(t.y, f.valid);

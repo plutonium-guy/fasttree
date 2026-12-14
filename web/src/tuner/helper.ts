@@ -8,6 +8,7 @@ import type { EngineName, Task } from '../types';
 import { Rng } from './rng';
 import { engineParams, type Params } from './spaces';
 import type { FinishedTrial } from './tpe';
+import { SAMPLE_SHARE } from './fidelity';
 import { YIELD_INTERVAL_MS, prepareData, runTrial, type PreparedData, type TrialOutcome } from './trial';
 
 export interface Refit { version: string; modelText: string; importance: number[] }
@@ -15,7 +16,7 @@ export interface Refit { version: string; modelText: string; importance: number[
 /** What the tuner asks of a helper. Both calls reject with EngineError when the library refuses the job. */
 export interface Helper {
   /** `msLeft` is the time this trial may still take. `onRound` is called now and then with the round reached. */
-  runTrial(name: EngineName, params: Params, history: FinishedTrial[], msLeft: number, onRound: (round: number) => void): Promise<TrialOutcome>;
+  runTrial(name: EngineName, params: Params, history: FinishedTrial[], msLeft: number, onRound: (round: number) => void, rough?: boolean): Promise<TrialOutcome>;
   /** Trains `params` for `rounds` rounds on all rows. Rejects with 'cancelled' after `stop`. */
   refit(name: EngineName, params: Params, rounds: number): Promise<Refit>;
   /** Ends the job in hand at its next round: a trial returns what it has, a refit is abandoned. */
@@ -25,7 +26,9 @@ export interface Helper {
 
 export type HelperRequest =
   | { type: 'init'; e: Encoded; task: Task; numClass: number; seed: number }
-  | { type: 'trial'; id: number; name: EngineName; params: Params; history: FinishedTrial[]; msLeft: number }
+  | { type: 'trial'; id: number; name: EngineName; params: Params; history: FinishedTrial[]; msLeft: number;
+      /** Train on the sampled rows only (see `SAMPLE_SHARE`). */
+      rough?: boolean }
   | { type: 'refit'; id: number; name: EngineName; params: Params; rounds: number }
   | { type: 'stop' };
 
@@ -92,7 +95,7 @@ export interface HelperDeps {
 /** The helper worker's logic, free of `self` so it runs in tests. Jobs run one at a time, in order. */
 export class HelperCore {
   private state: { engine: Engine; e: Encoded; task: Task; numClass: number; seed: number } | null = null;
-  private prepared = new Map<EngineName, PreparedData>();
+  private prepared = new Map<string, PreparedData>();
   /** Jobs are numbered as they arrive; a stop ends every job that arrived before it, started or not. */
   private received = 0;
   private stoppedUpTo = 0;
@@ -127,11 +130,12 @@ export class HelperCore {
         this.post({ type: 'refitDone', id, refit });
         return;
       }
-      let data = this.prepared.get(req.name);
+      const key = req.rough ? `${req.name}:rough` : req.name;
+      let data = this.prepared.get(key);
       if (!data) {
         // The same seed gives the same folds as in the tuner's own worker.
-        data = prepareData(s.engine, req.name, s.e, s.e.folds ?? makeSplits(s.e.y, splitTask(s.task), new Rng(s.seed)), s.task, s.numClass);
-        this.prepared.set(req.name, data);
+        data = prepareData(s.engine, req.name, s.e, s.e.folds ?? makeSplits(s.e.y, splitTask(s.task), new Rng(s.seed)), s.task, s.numClass, req.rough ? SAMPLE_SHARE : 1);
+        this.prepared.set(key, data);
       }
       const outcome = await runTrial(s.engine, req.name, data, req.params, req.history, {
         deadline: now() + req.msLeft,
@@ -177,8 +181,8 @@ export class RemoteHelper implements Helper {
     port.postMessage(init);
   }
 
-  runTrial(name: EngineName, params: Params, history: FinishedTrial[], msLeft: number, onRound: (round: number) => void): Promise<TrialOutcome> {
-    return this.ask<TrialOutcome>((id) => ({ type: 'trial', id, name, params, history, msLeft }), onRound);
+  runTrial(name: EngineName, params: Params, history: FinishedTrial[], msLeft: number, onRound: (round: number) => void, rough = false): Promise<TrialOutcome> {
+    return this.ask<TrialOutcome>((id) => ({ type: 'trial', id, name, params, history, msLeft, ...(rough ? { rough } : {}) }), onRound);
   }
 
   refit(name: EngineName, params: Params, rounds: number): Promise<Refit> {

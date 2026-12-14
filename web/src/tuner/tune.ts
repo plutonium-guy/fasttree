@@ -6,6 +6,7 @@ import { refitModel, splitTask, type Helper, type Refit } from './helper';
 import type { HoldoutCheck, Scores } from './metrics';
 import { Rng } from './rng';
 import { DEFAULTS, SPACES, engineParams, type Params } from './spaces';
+import { LADDER_MIN_ROWS, SAMPLE_SHARE, worthPromoting } from './fidelity';
 import { warmStarts } from './warm';
 import { suggest, type FinishedTrial } from './tpe';
 import { prepareData, runTrial, type PreparedData, type TrialOutcome } from './trial';
@@ -15,7 +16,9 @@ export type Effort = keyof typeof BUDGETS;
 /** Settings tried once, with how they did. */
 export interface Attempt { n: number; engine: EngineName; params: Params; value: number; rounds: number;
   /** `done`: ran to its end; `pruned`: given up early as hopeless; `cut`: out of time. */
-  state: TrialOutcome['state'] }
+  state: TrialOutcome['state'];
+  /** Scored on a sample of the rows, so its value is not comparable with the others. */
+  rough?: boolean }
 /** Settings chosen by hand: one model per library, no search. */
 export interface HandSettings { depth: number; rate: number; rounds: number }
 export interface TuneProgress {
@@ -66,6 +69,10 @@ interface EngineState {
   firstFailed: boolean;
   /** Known-good settings still to try, right after the defaults. */
   warm: Params[];
+  /** Large data: trials scored on sampled rows (`history` then holds full runs only). */
+  rough: FinishedTrial[];
+  /** Rough trials that did well and now get a full run. */
+  promote: Params[];
 }
 
 /** Somewhere a trial can run: this worker (`helper` null) or a helper worker. */
@@ -81,7 +88,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
   const deadline = start + budget;
   const folds = e.folds ?? makeSplits(e.y, splitTask(task), new Rng(opts.seed));
   const states: EngineState[] = ENGINES.filter((name) => !opts.engines || opts.engines.includes(name)).map((name, i) => ({
-    name, rng: new Rng(opts.seed + i), history: [], started: 0, best: null, firstFailed: false, warm: opts.hand ? [] : warmStarts(name, task, e.rows),
+    name, rng: new Rng(opts.seed + i), history: [], started: 0, best: null, firstFailed: false, warm: opts.hand ? [] : warmStarts(name, task, e.rows), rough: [], promote: [],
   }));
   const bestByEngine = () => {
     const out: Partial<Record<EngineName, number>> = {};
@@ -103,6 +110,9 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
   const free: Slot[] = [{ helper: null }, ...helpers.map((helper) => ({ helper }))];
   const running = new Set<Promise<void>>();
   const prepared: PreparedData[] = [];
+  const roughPrepared: PreparedData[] = [];
+  // Big data: most trials train on a sample first; only the promising ones are repeated on all rows.
+  const ladder = !opts.hand && e.rows > LADDER_MIN_ROWS;
 
   const launch = (s: EngineState, slot: Slot): void => {
     trial++;
@@ -115,22 +125,31 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
       workers: 1 + helpers.length,
     });
     progress();
-    const params = opts.hand ? handParams(s.name, opts.hand) : first ? { ...DEFAULTS[s.name] } : s.warm.length > 0 ? s.warm.shift()! : suggest(SPACES[s.name], s.history, s.rng);
+    // The defaults and anything that did well on the sample run on all rows; the rest are tried on the sample first.
+    const promoted = ladder && !first ? s.promote.shift() : undefined;
+    const rough = ladder && !first && !s.firstFailed && !promoted;
+    const params = opts.hand ? handParams(s.name, opts.hand) : first ? { ...DEFAULTS[s.name] } : promoted ?? (s.warm.length > 0 ? s.warm.shift()! : suggest(SPACES[s.name], rough ? s.rough : s.history, s.rng));
     const trialDeadline = opts.hand ? Infinity : first ? trialStart + budget / 4 : deadline;
     const onRound = (round: number) => {
       if (round % PROGRESS_EVERY === 0) progress();
     };
     const helper = opts.hand ? null : slot.helper;
     const job = helper
-      ? helper.runTrial(s.name, params, s.history, Math.max(0, trialDeadline - opts.now()), onRound)
-      : runTrial(engine, s.name, prepared[states.indexOf(s)]!, params, s.history, {
+      ? helper.runTrial(s.name, params, rough ? s.rough : s.history, Math.max(0, trialDeadline - opts.now()), onRound, rough)
+      : runTrial(engine, s.name, (rough ? roughPrepared : prepared)[states.indexOf(s)]!, params, rough ? s.rough : s.history, {
           deadline: trialDeadline, now: opts.now, cancelled: opts.cancelled, yieldToEvents: opts.yieldToEvents, seed: opts.seed, onRound, ...(opts.hand ? { rounds: opts.hand.rounds } : {}),
         });
     let keepSlot = true;
     const p: Promise<void> = job.then(
       (out) => {
-        finished.push({ n, engine: s.name, params: out.params, value: out.value, rounds: out.bestRound, state: out.state });
-        s.history.push({ params: out.params, value: out.value, curve: out.curve });
+        finished.push({ n, engine: s.name, params: out.params, value: out.value, rounds: out.bestRound, state: out.state, ...(rough ? { rough } : {}) });
+        const entry = { params: out.params, value: out.value, curve: out.curve };
+        if (rough) {
+          s.rough.push(entry);
+          if (out.state === 'done' && worthPromoting(s.rough, out.value)) s.promote.push(out.params);
+          return;
+        }
+        s.history.push(entry);
         if (!s.best || out.value < s.best.value) s.best = out;
       },
       (err: unknown) => {
@@ -157,7 +176,10 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
   };
 
   try {
-    for (const s of states) prepared.push(prepareData(engine, s.name, e, folds, task, numClass));
+    for (const s of states) {
+      prepared.push(prepareData(engine, s.name, e, folds, task, numClass));
+      if (ladder) roughPrepared.push(prepareData(engine, s.name, e, folds, task, numClass, SAMPLE_SHARE));
+    }
     let leader: EngineState = states[0]!;
     for (;;) {
       if (fatal) break;
@@ -208,7 +230,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
       await Promise.all(running);
     }
   } finally {
-    for (const p of prepared) p.free();
+    for (const p of [...prepared, ...roughPrepared]) p.free();
   }
   if (fatal) throw (fatal as { error: unknown }).error;
 
