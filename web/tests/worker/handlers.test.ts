@@ -314,3 +314,15 @@ describe('Handlers: fatal errors', () => {
     expect(expectError(await send(h, TRAIN), false)).toMatch(/Could not load the WASM engine/);
   });
 });
+
+describe('engine prefetch', () => {
+  it('starts loading the engine when a file is opened, and training reuses that one load', async () => {
+    let loads = 0;
+    const h = make({ engine: () => { loads++; return realEngine(); } });
+    await send(h, { type: 'loadCsv', file: new File([binaryCsv(200)], 'd.csv') });
+    expect(loads).toBe(1);
+    const rs = await send(h, TRAIN);
+    expect(last(rs).type).not.toBe('error');
+    expect(loads).toBe(1);
+  });
+});
