@@ -14,6 +14,7 @@ describe('SPACES', () => {
       row('lambda', 'float', 0.001, 10, true),
       row('alpha', 'float', 0.001, 10, true),
       row('gamma', 'float', 0, 5, false),
+      row('max_bin', 'int', 63, 255, false),
     ]);
   });
   it('lightgbm matches spec', () => {
@@ -28,7 +29,7 @@ describe('SPACES', () => {
     ]);
   });
   it('defaults', () => {
-    expect(DEFAULTS.xgboost).toEqual({ eta: 0.3, max_depth: 6, min_child_weight: 1, subsample: 1, colsample_bytree: 1, lambda: 1, alpha: 0, gamma: 0 });
+    expect(DEFAULTS.xgboost).toEqual({ eta: 0.3, max_depth: 6, min_child_weight: 1, subsample: 1, colsample_bytree: 1, lambda: 1, alpha: 0, gamma: 0, max_bin: 256 });
     expect(DEFAULTS.lightgbm).toEqual({ learning_rate: 0.1, num_leaves: 31, min_data_in_leaf: 20, feature_fraction: 1, bagging_fraction: 1, lambda_l1: 0, lambda_l2: 0 });
   });
 });
