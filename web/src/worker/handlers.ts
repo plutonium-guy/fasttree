@@ -260,8 +260,9 @@ export class Handlers {
               dropped = Math.max(0, t.rows + (history.spec.fill === 'zero' ? history.filled : 0) - longest.moments.length - history.future);
               const heavy = e.rows * e.cols > HEAVY_CELLS;
               const checkRows = test;
+              // No seed averaging: a forecast's model file holds one model per look-ahead, not a list to average.
               if (what && checkRows) complete = (engine, results) => finish(engine, results, {
-                all: e, dev, test: checkRows, task: req.task, numClass: numClassOf(req.task, s), schema: s, seed: SEED, seedBudgetMs: heavy ? 0 : seedBudget(req.effort, this.deps.budgetMs), ctl, onStep, latest: { column: history.spec.date, from: isoDate(split.testFrom) },
+                all: e, dev, test: checkRows, task: req.task, numClass: numClassOf(req.task, s), schema: s, seed: SEED, ctl, onStep, latest: { column: history.spec.date, from: isoDate(split.testFrom) },
               });
               else complete = (engine, results) => finishForecast(engine, results, {
                 history, schema: s, rows: { e, moments: longest.moments }, split, dev, steps: stepsFor(history.spec.horizon, heavy ? 4 : MAX_STEP_MODELS), heavy, seed: SEED, ctl, onStep,

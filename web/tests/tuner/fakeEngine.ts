@@ -3,7 +3,9 @@ import type { EngineName } from '../../src/types';
 
 /** Context handed to scripted curves. `trial` is 1-based per engine; `round` is 1-based. */
 export interface CurveCtx { engine: EngineName; fold: number; trial: number; round: number; params: Record<string, string | number>; }
-export interface PredictCtx { engine: EngineName; fold: number; trial: number; numIteration: number | undefined; y: Float32Array | null; rows: number; numOutputs: number; }
+export interface PredictCtx { engine: EngineName; fold: number; trial: number; numIteration: number | undefined; y: Float32Array | null; rows: number; numOutputs: number;
+  /** The booster's settings (with its seed), and the rows asked about. */
+  params: Record<string, string | number>; x: Float32Array; cols: number; }
 
 export interface FakeOptions {
   /** Validation metric after `round` rounds. Default: 1 / round. */
@@ -16,12 +18,15 @@ export interface FakeOptions {
   failCreate?: (engine: EngineName, trial: number) => boolean;
   /** Clock ms added per createBooster (also when it fails). Default 0. */
   msPerCreate?: number;
+  /** Saved texts carry the booster's number, and `loadBooster` opens them again (it throws otherwise). */
+  loadable?: boolean;
 }
 
 interface FakeDataset extends Dataset {
   id: number;
   engine: EngineName;
   y: Float32Array | null;
+  x: Float32Array;
   reference: FakeDataset | undefined;
   freed: boolean;
 }
@@ -55,10 +60,10 @@ export class FakeEngine implements Engine {
     return engine === 'xgboost' ? '3.4.2' : '4.7.0';
   }
 
-  createDataset(engine: EngineName, _x: Float32Array, rows: number, cols: number, y: Float32Array | null,
+  createDataset(engine: EngineName, x: Float32Array, rows: number, cols: number, y: Float32Array | null,
                 _catIdx: number[], reference?: Dataset): Dataset {
     const ds: FakeDataset = {
-      id: this.datasets.length, engine, rows, cols, y: y ? Float32Array.from(y) : null,
+      id: this.datasets.length, engine, rows, cols, x, y: y ? Float32Array.from(y) : null,
       reference: reference as FakeDataset | undefined, freed: false,
       free: () => {
         if (ds.freed) throw new Error('dataset freed twice');
@@ -101,15 +106,11 @@ export class FakeEngine implements Engine {
       numOutputs: () => numOutputs,
       predict: (data, numIteration) => {
         check();
-        rec.predictCalls.push({ dataset: data, numIteration });
-        const d = data as FakeDataset;
-        const p = this.opts.predict;
-        if (p) return p({ engine, fold, trial, numIteration, y: d.y, rows: d.rows, numOutputs });
-        return new Float64Array(d.rows * numOutputs).fill(0.5);
+        return this.predictWith(rec, data, numIteration, numOutputs);
       },
       contrib: (data) => new Float64Array((data as FakeDataset).rows * numOutputs * ((data as FakeDataset).cols + 1)),
       importanceGain: (cols) => Float64Array.from({ length: cols }, (_, i) => i + 1),
-      save: () => `fake:${engine}:rounds=${rec.rounds}`,
+      save: () => `fake:${engine}:rounds=${rec.rounds}${this.opts.loadable ? `#${this.boosters.indexOf(rec)}` : ''}`,
       free: () => {
         if (rec.freed) throw new Error('booster freed twice');
         rec.freed = true;
@@ -118,7 +119,35 @@ export class FakeEngine implements Engine {
     };
   }
 
-  loadBooster(): Booster {
-    throw new Error('not used');
+  private predictWith(rec: BoosterRecord, data: Dataset, numIteration: number | undefined, numOutputs: number): Float64Array {
+    rec.predictCalls.push({ dataset: data, numIteration });
+    const d = data as FakeDataset;
+    const p = this.opts.predict;
+    if (p) return p({ engine: rec.engine, fold: rec.fold, trial: rec.trial, numIteration, y: d.y, rows: d.rows, numOutputs, params: rec.params, x: d.x, cols: d.cols });
+    return new Float64Array(d.rows * numOutputs).fill(0.5);
+  }
+
+  loadBooster(_engine: EngineName, text: string): Booster {
+    const rec = this.opts.loadable ? this.boosters[Number(text.split('#')[1])] : undefined;
+    if (!rec) throw new Error('not used');
+    const numOutputs = typeof rec.params.num_class === 'number' ? rec.params.num_class : 1;
+    let freed = false;
+    const check = () => {
+      if (freed) throw new Error('loaded booster used after free');
+    };
+    return {
+      setValid: () => { throw new Error('not used'); },
+      update: () => { throw new Error('not used'); },
+      evalValid: () => { throw new Error('not used'); },
+      numOutputs: () => numOutputs,
+      predict: (data, numIteration) => { check(); return this.predictWith(rec, data, numIteration, numOutputs); },
+      contrib: (data) => new Float64Array((data as FakeDataset).rows * numOutputs * ((data as FakeDataset).cols + 1)),
+      importanceGain: (cols) => Float64Array.from({ length: cols }, (_, i) => i + 1),
+      save: () => text,
+      free: () => {
+        check();
+        freed = true;
+      },
+    };
   }
 }
