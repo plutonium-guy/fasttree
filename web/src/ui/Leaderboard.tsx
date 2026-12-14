@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { modelFileName, rawModelDownload } from '../model/modelFile';
 import { labelNames } from '../model/labels';
+import { pageFileName, modelPage, pageProblem } from '../model/page';
 import { pythonProject } from '../model/python';
 import { SPACES } from '../tuner/spaces';
 import type { Dispatch } from './App';
@@ -136,6 +137,16 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
               }}
             >
               <Icon name="down" /> Python code
+            </button>
+          )}
+          {bestModel && pageProblem(bestModel) === null && (
+            <button
+              type="button"
+              data-testid="download-page"
+              title="One web page with a form for one row and the answer. It works offline, needs no install, and the row never leaves the computer."
+              onClick={() => downloadText(pageFileName(bestModel), modelPage(bestModel), 'text/html')}
+            >
+              <Icon name="down" /> Download a page for this model
             </button>
           )}
           <button type="button" data-testid="report-button" onClick={() => downloadText(`${bestModel?.schema.target.replace(/[^A-Za-z0-9_-]/g, '_') || 'model'}-report.html`, buildReport(state), 'text/html')}>

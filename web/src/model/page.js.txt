@@ -1,0 +1,79 @@
+// Asks a fasttree model about one row, with no libraries: it follows the row down each tree and adds up what it finds.
+var MISSING = ['', 'na', 'n/a', 'nan', 'null', 'none'];
+var NUM_RE = /^([+-]?)([$€£₹¥]?)([+-]?)(?:([1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?)|((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?))(%?)$/;
+function isMissing(c) { return MISSING.indexOf(String(c).trim().toLowerCase()) >= 0; }
+function parseNum(c) {
+  if (isMissing(c)) return NaN;
+  var m = NUM_RE.exec(String(c).trim());
+  if (!m) return NaN;
+  var s1 = m[1] || '', cur = m[2] || '', s2 = m[3] || '', pct = m[6] || '';
+  if ((s1 && s2) || (cur && pct)) return NaN;
+  var v = Number((s1 || s2) + (m[4] !== undefined ? m[4].replace(/,/g, '') : (m[5] || '')));
+  return isFinite(v) ? v : NaN;
+}
+/** The row as numbers in the model's column order. `values`: column name -> typed text. */
+function encodeRow(model, values) {
+  return model.features.map(function (f) {
+    var cell = values[f.name] === undefined ? '' : String(values[f.name]);
+    if (isMissing(cell)) return NaN;
+    if (f.kind === 'categorical') { var k = f.categories.indexOf(cell.trim()); return k < 0 ? NaN : k; }
+    return parseNum(cell);
+  });
+}
+function walk(tree, op, x) {
+  var i = 0;
+  while (tree.f[i] >= 0) {
+    var v = x[tree.f[i]], left;
+    if (v !== v) left = tree.m[i] === 1;
+    else if (tree.c[i]) left = tree.c[i].indexOf(v) >= 0;
+    else { var u = Math.fround(v); left = op === 0 ? u < tree.t[i] : u <= tree.t[i]; }
+    i = left ? tree.l[i] : tree.r[i];
+  }
+  return tree.t[i];
+}
+function sigmoid(z) { return 1 / (1 + Math.exp(-z)); }
+function partAnswers(p, x) {
+  var sums = p.base.slice();
+  p.trees.forEach(function (t) { sums[t.g] += walk(t, p.op, x); });
+  if (p.link === 'sigmoid') return [sigmoid(sums[0])];
+  if (p.link === 'softmax') {
+    var mx = Math.max.apply(null, sums), e = sums.map(function (s) { return Math.exp(s - mx); });
+    var tot = e.reduce(function (a, b) { return a + b; }, 0);
+    return e.map(function (v) { return v / tot; });
+  }
+  return sums;
+}
+function calibrate(p, c) {
+  if (!c) return p;
+  var q = Math.min(Math.max(p, 1e-6), 1 - 1e-6);
+  return sigmoid(c.a * Math.log(q / (1 - q)) + c.b);
+}
+/** The model's answers for one encoded row: one number (regression, two answers) or one chance per class. */
+function rawAnswers(model, x) {
+  var out = partAnswers(model.parts[0], x);
+  if (model.parts[1]) {
+    var other = partAnswers(model.parts[1], x), sh = model.shares;
+    out = out.map(function (v, k) { var s = sh[k % sh.length]; return s * v + (1 - s) * other[k]; });
+    if (model.task === 'multiclass') { var t = out.reduce(function (a, b) { return a + b; }, 0); if (t > 0) out = out.map(function (v) { return v / t; }); }
+  }
+  var cal = model.calibration;
+  if (model.task === 'binary' && cal) out = [calibrate(out[0], cal)];
+  else if (model.task === 'multiclass' && cal && cal.length === out.length) {
+    out = out.map(function (v, k) { return calibrate(v, cal[k]); });
+    var s2 = out.reduce(function (a, b) { return a + b; }, 0);
+    if (s2 > 0) out = out.map(function (v) { return v / s2; });
+  }
+  return out;
+}
+/** The answer in words: { prediction, probability|null, chances|null }. */
+function answerRow(model, values) {
+  var raw = rawAnswers(model, Float32Array.from(encodeRow(model, values)));
+  if (model.task === 'regression') return { prediction: String(Number(raw[0].toPrecision(9))), probability: null, raw: raw };
+  if (model.task === 'binary') {
+    var one = raw[0] >= model.threshold;
+    return { prediction: model.labels[one ? 1 : 0], probability: one ? raw[0] : 1 - raw[0], raw: raw };
+  }
+  var best = 0;
+  for (var k = 1; k < raw.length; k++) if (raw[k] > raw[best]) best = k;
+  return { prediction: model.labels[best], probability: raw[best], raw: raw };
+}
