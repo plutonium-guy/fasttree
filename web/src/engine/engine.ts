@@ -48,6 +48,7 @@ export interface EngineHandle extends Engine {
   heapBytes(): number;
   maxThreads(): number;
   setThreads(threads: number): number;
+  setMaxBin(maxBin: number): void;
   uploadMatrix(x: Float32Array, rows: number, cols: number): Matrix;
   createDatasetRows: NonNullable<Engine['createDatasetRows']>;
 }
@@ -230,6 +231,10 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
       const want = Math.max(1, Math.min(maxThreads, Math.floor(n)));
       if (want !== threads && typeof M._ft_set_threads === 'function') threads = M._ft_set_threads(want);
       return threads;
+    },
+
+    setMaxBin(maxBin) {
+      if (typeof M._ft_set_max_bin === 'function') M._ft_set_max_bin(Math.max(0, Math.floor(maxBin)));
     },
 
     uploadMatrix(x, rows, cols) {

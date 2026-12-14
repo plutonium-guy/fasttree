@@ -48,6 +48,8 @@ struct DatasetSpec {
 
 // Threads each library call may use (ft_set_threads); 1 in the single-threaded build.
 int Threads();
+// max_bin for LightGBM datasets made from now on (ft_set_max_bin); 0 = library default.
+int MaxBin();
 
 // "key=value" pairs in caller order.
 using Params = std::vector<std::pair<std::string, std::string>>;

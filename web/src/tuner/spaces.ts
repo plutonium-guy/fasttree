@@ -33,13 +33,14 @@ export const SPACES: Record<EngineName, ParamSpec[]> = {
     f('bagging_fraction', 0.5, 1),
     f('lambda_l1', 0.001, 10, true),
     f('lambda_l2', 0.001, 10, true),
+    i('max_bin', 63, 255),
   ],
 };
 
 /** Library defaults. May lie outside a log range's lower bound. */
 export const DEFAULTS: Record<EngineName, Params> = {
   xgboost: { eta: 0.3, max_depth: 6, min_child_weight: 1, subsample: 1, colsample_bytree: 1, lambda: 1, alpha: 0, gamma: 0, max_bin: 256 },
-  lightgbm: { learning_rate: 0.1, num_leaves: 31, min_data_in_leaf: 20, feature_fraction: 1, bagging_fraction: 1, lambda_l1: 0, lambda_l2: 0 },
+  lightgbm: { learning_rate: 0.1, num_leaves: 31, min_data_in_leaf: 20, feature_fraction: 1, bagging_fraction: 1, lambda_l1: 0, lambda_l2: 0, max_bin: 255 },
 };
 
 const XGB_TASK: Record<Task, [string, string]> = {
@@ -55,6 +56,17 @@ const LGB_TASK: Record<Task, [string, string]> = {
   multilabel: ['binary', 'binary_logloss'],
 };
 
+/** LightGBM bins once, when a dataset is built, so only these two values are tried (each is a dataset copy). */
+export const LGB_BINS = [63, 255] as const;
+/** The nearest of `LGB_BINS`. */
+export function snapBins(v: number): number {
+  return v < (LGB_BINS[0] + LGB_BINS[1]) / 2 ? LGB_BINS[0] : LGB_BINS[1];
+}
+/** `p` with its LightGBM max_bin (if any) snapped to a tried value. */
+export function snapParams(engine: EngineName, p: Params): Params {
+  return engine === 'lightgbm' && p.max_bin !== undefined ? { ...p, max_bin: snapBins(p.max_bin) } : p;
+}
+
 export function engineParams(engine: EngineName, task: Task, numClass: number, p: Params, seed: number, monotone?: number[]): Record<string, string | number> {
   const out: Record<string, string | number> = {};
   const specs = SPACES[engine];
@@ -62,6 +74,8 @@ export function engineParams(engine: EngineName, task: Task, numClass: number, p
     const spec = specs.find((s) => s.name === k);
     out[k] = spec?.type === 'int' ? Math.round(v) : v;
   }
+  // A booster cannot change bins; the datasets already carry them.
+  if (engine === 'lightgbm') delete out.max_bin;
   if (engine === 'xgboost') {
     const [objective, metric] = XGB_TASK[task];
     Object.assign(out, { nthread: 1, tree_method: 'hist', verbosity: 0, objective, eval_metric: metric, seed });

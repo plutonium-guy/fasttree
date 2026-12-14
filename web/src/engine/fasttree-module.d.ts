@@ -13,6 +13,7 @@ export interface FasttreeModule {
   _ft_last_error(): number;
   _ft_engine_version(engine: number): number;
   _ft_set_threads(threads: number): number;
+  _ft_set_max_bin?(maxBin: number): void;
   _ft_dataset_create_rows(engine: number, data: number, dataRows: number, cols: number, rowIdx: number, rows: number,
                           labels: number, catIdx: number, nCat: number, reference: number, keepRaw: number, out: number): number;
   _ft_dataset_create(engine: number, data: number, rows: number, cols: number, labels: number,

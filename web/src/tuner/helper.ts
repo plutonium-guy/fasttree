@@ -7,7 +7,7 @@ import { makeSplits } from '../data/split';
 import { EngineError, isMemoryError, type Booster, type Dataset, type Engine } from '../engine/types';
 import type { EngineName, Task } from '../types';
 import { Rng } from './rng';
-import { engineParams, type Params } from './spaces';
+import { engineParams, snapBins, type Params } from './spaces';
 import type { FinishedTrial } from './tpe';
 import { SAMPLE_SHARE } from './fidelity';
 import { YIELD_INTERVAL_MS, prepareData, runTrial, type PreparedData, type TrialOutcome } from './trial';
@@ -60,7 +60,14 @@ export async function refitModel(
     const targets = targetsOf(e);
     // Several labels: one model per label, each with the same settings and rounds.
     for (const t of targets) {
-      data = engine.createDataset(name, e.x, e.rows, e.cols, t.y, e.catIdx, undefined, t.weights);
+      // The final model is binned the way the winning trial was.
+      const bins = name === 'lightgbm' && params.max_bin !== undefined ? snapBins(params.max_bin) : 0;
+      if (bins) engine.setMaxBin?.(bins);
+      try {
+        data = engine.createDataset(name, e.x, e.rows, e.cols, t.y, e.catIdx, undefined, t.weights);
+      } finally {
+        if (bins) engine.setMaxBin?.(0);
+      }
       booster = engine.createBooster(name, data, engineParams(name, task, numClass, params, seed, e.monotone));
       for (let r = 0; r < rounds; r++) {
         if (ctl.stopped()) throw new Error('cancelled');
@@ -255,7 +262,7 @@ export function threadsEach(cores: number, workers: number): number {
 }
 
 /** Memory one more copy of the data needs while training, as a multiple of the feature matrix. */
-const COPIES = 14;
+const COPIES = 15; // 14, plus the second set of LightGBM bins
 const HELPER_MEMORY = 1.5 * 1024 * 1024 * 1024;
 const MAX_HELPERS = 3;
 

@@ -92,6 +92,7 @@ if(EMSCRIPTEN)
     _ft_last_error
     _ft_engine_version
     _ft_set_threads
+    _ft_set_max_bin
     _ft_dataset_create
     _ft_dataset_create_rows
     _ft_dataset_set_weights
