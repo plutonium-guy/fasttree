@@ -1502,9 +1502,13 @@ fieldset.known legend { font-weight: 400; margin-bottom: 4px; }
 
 /* A direction or the size of a move */
 .outlook { list-style: none; margin: 0; padding: 0; display: grid; gap: 20px; max-width: 44rem; }
-.chance-bar { height: 0.9rem; border-radius: 4px; background: var(--raised); overflow: hidden; }
-.chance-up { display: block; height: 100%; background: var(--action); }
-.chance-ends { display: flex; justify-content: space-between; max-width: none; margin: 4px 0; font-size: 14px; }
+/* Higher and lower are directions, not good and bad: neutral --up and --down, each with its arrow. */
+.chance-bar { display: flex; gap: 2px; height: 16px; }
+.chance-up { height: 100%; border-radius: 4px 0 0 4px; background: var(--up); }
+.chance-down { flex: 1; height: 100%; border-radius: 0 4px 4px 0; background: var(--down); }
+.chance-ends { display: flex; justify-content: space-between; max-width: none; margin: 4px 0; font-size: 14px; font-variant-numeric: tabular-nums; }
+.chance-ends .is-up, .direction.is-up > span { color: var(--up); }
+.chance-ends .is-down, .direction.is-down > span { color: var(--down); }
 
 .ask { border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); color: var(--ink); padding: 20px 24px; max-width: 30rem; }
 .ask::backdrop { background: rgb(5 7 12 / 0.6); }

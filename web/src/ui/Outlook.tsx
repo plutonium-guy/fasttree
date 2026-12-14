@@ -16,14 +16,20 @@ export function Outlook({ view }: { view: ForecastView }) {
             {o.what === 'direction' && a.chance !== null ? (
               <>
                 <p class="one-answer">
-                  On {a.when}, “{view.target}” will more likely be <strong>{a.chance >= 0.5 ? 'higher' : 'not higher'}</strong> than on {a.now} ({plainNumber(a.level)}).
+                  On {a.when}, “{view.target}” will more likely be{' '}
+                  <strong class={`direction ${a.chance >= 0.5 ? 'is-up' : 'is-down'}`}>
+                    <span aria-hidden="true">{a.chance >= 0.5 ? '▲' : '▼'} </span>
+                    {a.chance >= 0.5 ? 'higher' : 'not higher'}
+                  </strong>{' '}
+                  than on {a.now} ({plainNumber(a.level)}).
                 </p>
-                <div class="chance-bar" role="img" aria-label={`Chance of higher: ${Math.round(a.chance * 100)}%`}>
+                <div class="chance-bar" role="img" aria-label={`Chance of higher: ${Math.round(a.chance * 100)}%, of the same or lower: ${100 - Math.round(a.chance * 100)}%`}>
                   <span class="chance-up" style={{ width: `${(a.chance * 100).toFixed(1)}%` }} />
+                  <span class="chance-down" />
                 </div>
-                <p class="chance-ends">
-                  <span>higher {Math.round(a.chance * 100)}%</span>
-                  <span>the same or lower {100 - Math.round(a.chance * 100)}%</span>
+                <p class="chance-ends" aria-hidden="true">
+                  <span class="is-up">▲ higher {Math.round(a.chance * 100)}%</span>
+                  <span class="is-down">the same or lower {100 - Math.round(a.chance * 100)}% ▼</span>
                 </p>
                 {Math.abs(a.chance - 0.5) < 0.05 && <p class="hint">That is close to a coin toss.</p>}
               </>
