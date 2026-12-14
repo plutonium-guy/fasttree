@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "test:highmem": "FASTTREE_HIGHMEM=1 vitest run tests/engine/engine.highmem.test.ts",
     "test": "vitest run",
-    "profile:json": "FASTTREE_PROFILE_ROWS=20000 FASTTREE_PROFILE_OUT=profile-current.json npm run profile",
+    "profile:json": "rm -f profile-current.json && FASTTREE_PROFILE_ROWS=20000 FASTTREE_PROFILE_OUT=profile-current.json npm run profile",
     "profile:check": "npm run profile:json && node scripts/profile-compare.mjs profile-current.json",
     "profile:baseline": "npm run profile:json && cp profile-current.json scripts/profile-baseline.json",
     "e2e": "playwright test",
