@@ -109,8 +109,11 @@ if(EMSCRIPTEN)
     _ft_booster_load
     _ft_booster_free
   )
+  # wasmMemory: in the threaded module another thread may grow the heap, and the HEAP* views
+  # above then keep showing the old size to the page until the module itself next looks. The
+  # page makes its views from the memory whenever its size has changed (web/src/engine/engine.ts).
   set(FT_EXPORTED_RUNTIME_METHODS
-    HEAPU8 HEAP32 HEAPF32 HEAPF64 UTF8ToString stringToNewUTF8 lengthBytesUTF8 ENV)
+    HEAPU8 HEAP32 HEAPF32 HEAPF64 wasmMemory UTF8ToString stringToNewUTF8 lengthBytesUTF8 ENV)
   list(JOIN FT_EXPORTED_FUNCTIONS "," FT_EXPORTED_FUNCTIONS_CSV)
   list(JOIN FT_EXPORTED_RUNTIME_METHODS "," FT_EXPORTED_RUNTIME_METHODS_CSV)
 

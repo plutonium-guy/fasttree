@@ -79,7 +79,25 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
   const freeAll = (ptrs: number[]): void => {
     for (const p of ptrs) M._free(p);
   };
-  const readPtr = (outPtr: number): number => (M.HEAP32[outPtr >>> 2] ?? 0) >>> 0;
+  /**
+   * The heap through views that show all of it. In the threaded module a library thread may grow
+   * the memory while it trains; the module's own HEAP* views then keep the old size on this thread
+   * until the module itself next looks, and a read past that size comes back empty (a saved model
+   * of no bytes) while a write throws. So the views are made anew from the memory whenever it has
+   * grown. Take them after the last call into the module, never across one.
+   */
+  const memory = M.wasmMemory;
+  let views: { buffer: ArrayBufferLike; u8: Uint8Array; i32: Int32Array; f32: Float32Array; f64: Float64Array } | null = null;
+  const heap = () => {
+    // A stand-in module in tests may not give its memory: its own views are then all there is.
+    if (!memory) return { u8: M.HEAPU8, i32: M.HEAP32, f32: M.HEAPF32, f64: M.HEAPF64 };
+    const buffer = memory.buffer;
+    if (views?.buffer !== buffer) {
+      views = { buffer, u8: new Uint8Array(buffer), i32: new Int32Array(buffer), f32: new Float32Array(buffer), f64: new Float64Array(buffer) };
+    }
+    return views;
+  };
+  const readPtr = (outPtr: number): number => (heap().i32[outPtr >>> 2] ?? 0) >>> 0;
   /** 8 bytes kept for small results (one metric, one count), so a round allocates nothing. */
   const scratch = M._malloc(8) >>> 0;
   if (!scratch) throw new EngineError('WASM out of memory');
@@ -134,7 +152,7 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
     if (!weights) return ds;
     try {
       const wp = alloc(ptrs, weights.byteLength);
-      M.HEAPF32.set(weights, wp >>> 2);
+      heap().f32.set(weights, wp >>> 2);
       check(M._ft_dataset_set_weights(ds.live(), wp, ds.rows));
     } catch (err) {
       ds.free();
@@ -159,13 +177,13 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
     }
     evalValid(): number {
       check(M._ft_booster_eval(this.live(), scratch));
-      return M.HEAPF64[scratch >>> 3] ?? NaN;
+      return heap().f64[scratch >>> 3] ?? NaN;
     }
     numOutputs(): number {
       // Fixed when the booster is made or loaded.
       if (!this.outputs) {
         check(M._ft_booster_num_outputs(this.live(), scratch));
-        this.outputs = M.HEAP32[scratch >>> 2] ?? 0;
+        this.outputs = heap().i32[scratch >>> 2] ?? 0;
       }
       return this.outputs;
     }
@@ -176,7 +194,7 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
       try {
         const out = alloc(ptrs, n * 8);
         check(M._ft_booster_predict(this.live(), ds.live(), numIteration, out, n));
-        return M.HEAPF64.slice(out >>> 3, (out >>> 3) + n);
+        return heap().f64.slice(out >>> 3, (out >>> 3) + n);
       } finally {
         freeAll(ptrs);
       }
@@ -188,7 +206,7 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
       try {
         const out = alloc(ptrs, n * 8);
         check(M._ft_booster_contrib(this.live(), ds.live(), numIteration, out, n));
-        return M.HEAPF64.slice(out >>> 3, (out >>> 3) + n);
+        return heap().f64.slice(out >>> 3, (out >>> 3) + n);
       } finally {
         freeAll(ptrs);
       }
@@ -198,7 +216,7 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
       try {
         const out = alloc(ptrs, cols * 8);
         check(M._ft_booster_importance_gain(this.live(), out, cols));
-        return M.HEAPF64.slice(out >>> 3, (out >>> 3) + cols);
+        return heap().f64.slice(out >>> 3, (out >>> 3) + cols);
       } finally {
         freeAll(ptrs);
       }
@@ -209,8 +227,11 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
         const out = alloc(ptrs, 8); // [char* at +0, int len at +4]
         check(M._ft_booster_save(this.live(), out, out + 4));
         const buf = readPtr(out);
-        const len = M.HEAP32[(out + 4) >>> 2] ?? 0;
-        return new TextDecoder().decode(M.HEAPU8.slice(buf, buf + len));
+        const len = heap().i32[(out + 4) >>> 2] ?? 0;
+        const bytes = heap().u8.slice(buf, buf + len);
+        // A model cut short would only fail later, when it is opened, far from the cause.
+        if (len <= 0 || bytes.length !== len) throw new EngineError(`the saved model could not be read from the engine (${bytes.length} of ${len} bytes)`);
+        return new TextDecoder().decode(bytes);
       } finally {
         freeAll(ptrs);
       }
@@ -223,7 +244,7 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
   }
 
   return {
-    heapBytes: () => M.HEAPU8.byteLength,
+    heapBytes: () => heap().u8.byteLength,
 
     maxThreads: () => maxThreads,
 
@@ -241,7 +262,7 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
       if (x.length !== rows * cols) throw new EngineError(`x has ${x.length} values, expected ${rows * cols}`);
       const p = M._malloc(Math.max(x.byteLength, 1)) >>> 0;
       if (!p) throw new EngineError('WASM out of memory');
-      M.HEAPF32.set(x, p >>> 2);
+      heap().f32.set(x, p >>> 2);
       return new WasmMatrix(p, rows, cols);
     },
 
@@ -253,13 +274,13 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
       const ptrs: number[] = [];
       try {
         const ip = alloc(ptrs, idx.byteLength);
-        M.HEAP32.set(idx, ip >>> 2);
+        heap().i32.set(idx, ip >>> 2);
         const yp = alloc(ptrs, y.byteLength);
-        M.HEAPF32.set(y, yp >>> 2);
+        heap().f32.set(y, yp >>> 2);
         let cp = 0;
         if (catIdx.length > 0) {
           cp = alloc(ptrs, catIdx.length * 4);
-          M.HEAP32.set(catIdx, cp >>> 2);
+          heap().i32.set(catIdx, cp >>> 2);
         }
         const out = alloc(ptrs, 4);
         check(M._ft_dataset_create_rows(id(engine), src.live(), src.rows, src.cols, ip, idx.length, yp, cp, catIdx.length, ref, trainOnly ? 0 : 1, out));
@@ -283,16 +304,16 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
       const ptrs: number[] = [];
       try {
         const xp = alloc(ptrs, x.byteLength);
-        M.HEAPF32.set(x, xp >>> 2);
+        heap().f32.set(x, xp >>> 2);
         let yp = 0;
         if (y) {
           yp = alloc(ptrs, y.byteLength);
-          M.HEAPF32.set(y, yp >>> 2);
+          heap().f32.set(y, yp >>> 2);
         }
         let cp = 0;
         if (catIdx.length > 0) {
           cp = alloc(ptrs, catIdx.length * 4);
-          M.HEAP32.set(catIdx, cp >>> 2);
+          heap().i32.set(catIdx, cp >>> 2);
         }
         const out = alloc(ptrs, 4);
         check(M._ft_dataset_create(id(engine), xp, rows, cols, yp, cp, catIdx.length, ref, out));
@@ -324,7 +345,7 @@ function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
       const ptrs: number[] = [];
       try {
         const bp = alloc(ptrs, bytes.length);
-        M.HEAPU8.set(bytes, bp);
+        heap().u8.set(bytes, bp);
         const out = alloc(ptrs, 4);
         check(M._ft_booster_load(id(engine), bp, bytes.length, out));
         return new WasmBooster(readPtr(out));

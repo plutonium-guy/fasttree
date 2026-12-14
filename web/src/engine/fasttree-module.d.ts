@@ -4,6 +4,8 @@ export interface FasttreeModule {
   HEAP32: Int32Array;
   HEAPF32: Float32Array;
   HEAPF64: Float64Array;
+  /** The memory behind the views: in the threaded module the views above can be older than it (see engine.ts). */
+  wasmMemory?: WebAssembly.Memory;
   UTF8ToString(ptr: number, maxBytes?: number): string;
   stringToNewUTF8(s: string): number;
   lengthBytesUTF8(s: string): number;
