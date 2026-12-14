@@ -13,7 +13,10 @@ uploaded anywhere, and the page works from any static web host.
 
 ## Using it
 
-Open the hosted page (or your own build, see below) in a current desktop browser.
+Open the hosted page (or your own build, see below) in a current desktop browser. The first time,
+the page may reload once by itself. That is how it gets permission to use several processor cores.
+The page also starts getting its training engine ready as soon as you open a file, so Train begins
+sooner.
 
 The page is a workbench: steps, models made and columns at the left, the data in a grid in the
 middle, what to do with it at the right, and **Train** always in view (also Ctrl or Cmd with
@@ -60,7 +63,12 @@ included. The sun button switches between the dark and the light look.
    learning rate and rounds **by hand**. For the final check a fifth of the rows is set aside, at
    random or the latest by date. Optional: more weight for rare answers, and rules such as "a
    higher income never raises the answer". Every attempt is listed as it ends, with its settings
-   and score; you can finish early with the best so far, or be notified at the end.
+   and score; you can finish early with the best so far, or be notified at the end. While it runs
+   the page says roughly when the search ends and how long the last step should take. For a very
+   large file it tells you, before you start, that only a few settings can be tried in the time
+   chosen. The option **Same result on every computer** makes the run use at most 4 cores, so the
+   same file gives the same model on a small laptop and a big workstation. It may be slower on a
+   big computer.
 
 5. **Read the result.** The verdict comes first: **Good**, **Useful**, **Weak** or **No better than
    guessing**, why, and what to try next. Three tabs follow.
@@ -79,8 +87,14 @@ included. The sun button switches between the dark and the light look.
 
    **Save the model** writes a `.fasttree.json` file that can be loaded here later, on any
    computer, without training. **Python code** gives a zip with the model and a `predict.py` that
-   does everything the page does to a file before predicting. **Report** writes one HTML page that
-   prints.
+   does everything the page does to a file before predicting. **Download a page for this model**
+   writes one HTML file with a form for one row and the answer, to give to someone who never opens
+   fasttree; it works offline and the row never leaves their computer. **Report** writes one HTML
+   page that prints.
+
+   When there is time left, the page also trains the winning settings a few more times with other
+   random starts and averages the answers, if that scores at least as well. The saved model then
+   holds several models. Python code and the one-file page handle that too.
 
 A category value the model never saw in training is treated as missing, and the page says how
 many there were. A missing feature column is an error that names the column.
@@ -90,9 +104,8 @@ many there were. A missing feature column is an error that names the column.
 The models are trained by the libraries' own C++ code, not by a re-implementation:
 
 - XGBoost **3.4.2** and LightGBM **4.7.0** are git submodules pinned to those release tags and are
-  never edited. They are compiled with Emscripten to WebAssembly (`-fwasm-exceptions -msimd128`,
-  single-threaded, no OpenMP) and linked, together with a thin C shim, into one module,
-  `fasttree.wasm`. The shim only maps its calls onto each library's public C API; all algorithm code
+  never edited. They are compiled with Emscripten to WebAssembly (`-fwasm-exceptions -msimd128`) and linked, together with a thin C shim, into two modules:
+  `fasttree.wasm` (one thread, no OpenMP) and `fasttree-mt.wasm` (OpenMP over pthreads). The shim only maps its calls onto each library's public C API; all algorithm code
   is upstream code. The page shows the versions the module reports.
 - Building XGBoost 3.4.2 with Emscripten needed two compiler flags on its own target, and no source
   changes: a forced `#include <exception>` (`span.h` relies on a transitive include that
@@ -114,16 +127,24 @@ What has been measured:
   packages and reproduce the browser's predictions: maximum absolute difference between 0 and
   7.5 × 10⁻⁹ across the 6 models (tolerance 10⁻⁶). PyPI has no `xgboost` 3.4.2 release, so the check
   uses `xgboost==3.4.1`, the nearest, with `lightgbm==4.7.0`.
-- **Module size.** `fasttree.wasm` is 5,947,662 bytes (about 5.9 MB) raw, 954,560 bytes with
-  brotli (quality 11) and 1,458,400 bytes with gzip -9. Its JavaScript loader is 86 KB.
+- **Module size.** In `web/src/engine/gen/`, `fasttree.wasm` is about 5.9 MB and the threaded
+  `fasttree-mt.wasm` about 6.6 MB, before compression; the JavaScript loaders are 86 KB and 111 KB.
+  The page loads only one of them. Compressed sizes were last measured on an older build and are
+  not repeated here.
 
 ## Limits
 
-- **Cores.** Each library runs single-threaded (threads would need special server headers), so
-  the page uses more processor cores by running whole trials side by side in up to three helper
-  workers, each with its own copy of the engine and the data. The search tries more settings in
-  the same time; one model is not trained faster. Large data gets fewer helpers so the copies fit
-  in memory.
+- **Cores.** Threads inside one model need a page that is "cross-origin isolated", which takes
+  two server headers. GitHub Pages cannot send them, so `web/public/sw.js` (the service worker)
+  adds them; that is why the first visit reloads once. When the page is isolated it loads the
+  threaded engine (`fasttree-mt`), and the cores are shared two ways: whole trials run side by
+  side in up to three helper workers, each with its own copy of the engine and the data, and the
+  cores left over run threads inside each model. The threads per model depend on the size of the
+  data (rows times columns): 1 below 250,000 values, up to 4 below 2 million, up to 8 above,
+  because on small data threads mostly wait for each other. Large data gets fewer helpers so the
+  copies fit in memory. Without isolation (another host, an old browser, a first visit before
+  the reload) the page falls back to one thread per model and helpers only. **Same result on
+  every computer** plans for at most 4 cores.
 - **Kept in the browser.** Data up to 100 MB and the trained models are stored in IndexedDB on
   this computer only. On a shared computer, press **Start over** when done.
 - **Offline.** After the first visit a service worker serves the page without a connection. The
@@ -146,7 +167,8 @@ What has been measured:
   files must be saved again as `.xlsx` or CSV.
 - **Several labels.** One model per label, all with the same settings and number of rounds, so
   training takes about as many times longer as there are labels (at most 30). Every label needs
-  at least 5 rows with it and 5 without. A label is given from a chance of 50% on; the slider
+  at least 5 rows with it and 5 without. With much data, the copies of it that training needs
+  can pass 1.5 GB; then the page refuses and says so. A label is given from a chance of 50% on; the slider
   is for two-answer models only. The raw model download is a JSON list of library models, one
   per label.
 - **Rare answers weighted up.** For two answers with at least 200 rows the chances are corrected
@@ -185,11 +207,14 @@ What has been measured:
   offered. A forecast extends past patterns: it knows nothing of events that have not happened
   before, and for prices on a market it will rarely beat repeating the last value; the page
   says so when that is the case.
-- **No GPU**, no distributed training, no ranking objectives, and no text feature engineering.
+- **No GPU**, no distributed training, no ranking objectives. Text is used only through its length,
+  its number of words and whether it holds a word (see "New column").
 - **No CatBoost.** It was considered and dropped before a WebAssembly build was attempted; the
   project uses the two libraries that were shown to compile from unmodified source.
-- **Browsers.** Built for current desktop Chrome and tested there on every change; before a release
-  the same tests run in Firefox and in WebKit, Safari's engine. It needs WebAssembly SIMD and
+- **Browsers.** Built for current desktop Chrome and tested there with `npm run e2e`; before a
+  release the same tests can be run in Firefox and in WebKit, Safari's engine (`npm run e2e:all`).
+  The automatic build on GitHub runs the unit tests, a speed check and the parity test, not the
+  browser tests. It needs WebAssembly SIMD and
   exception handling. The layout fits a phone, but training on one is not a target.
 - **Joined files.** The join is not part of the model: later files to predict must already hold the
   joined columns.
@@ -230,31 +255,48 @@ What has been measured:
   because the search is limited by time, the number of settings tried, and so the final model, can
   differ between runs and between machines.
 - **Search.** Each library's first trial uses its default settings, so even a short run gives a
-  sound model; that first trial may use at most a quarter of the budget. The next trials sample
-  settings at random; after 10 trials per library, a TPE sampler (as in Optuna) proposes settings
+  sound model; that first trial may use at most a quarter of the budget. The next trials are
+  "warm" settings that tend to work, chosen by kind of answer (number or category) and by data size
+  (under 5,000 rows, under 50,000, more; `web/src/tuner/warm.ts`). After those, settings are
+  sampled at random; after 10 trials per library, a TPE sampler (as in Optuna) proposes settings
   that look like the best 20% so far. The libraries take turns until each has 10 trials; after
-  that, 70% of trials go to the one that is ahead.
-- **Rounds.** The number of trees is not searched: up to 2,000 rounds with early stopping after
-  50 rounds without improvement. From the sixth trial on, a median pruner stops a trial that is
+  that, 70% of trials go to the one that is ahead. Trials run side by side in up to three helper
+  workers.
+- **Large data.** Above 50,000 rows, early trials are scored on a quarter of the rows
+  (`web/src/tuner/fidelity.ts`). Only the best quarter of those are repeated on all rows. That
+  lets a short search look at more settings, but the early scores are rougher and the number of
+  full trials is lower.
+- **Rounds.** The number of trees is not searched: up to 2,000 rounds. A trial stops after
+  `5 / learning rate` rounds without improvement, no fewer than 20 and no more than 100 (50 when
+  no rate is set; `patience` in `web/src/tuner/trial.ts`), so a slow learner gets more patience.
+  From the sixth trial on, a median pruner stops a trial that is
   worse than the median of earlier trials at the same round.
 - **Searched ranges.** XGBoost (`tree_method=hist`): `eta`, `max_depth`, `min_child_weight`,
-  `subsample`, `colsample_bytree`, `lambda`, `alpha`, `gamma`. LightGBM: `learning_rate`,
+  `subsample`, `colsample_bytree`, `lambda`, `alpha`, `gamma`, `max_bin` (63 to 255). LightGBM: `learning_rate`,
   `num_leaves`, `min_data_in_leaf`, `feature_fraction`, `bagging_fraction`, `lambda_l1`,
-  `lambda_l2`. The results (under "Scores, every model and the settings used") list the exact ranges.
+  `lambda_l2`, and `max_bin` (63 or 255; it is set when the data is loaded, so a few values are
+  tried). The results (under "Scores, every model and the settings used") list the exact ranges.
 - **Final model.** After the budget, each library's best settings are refit on all rows with the
-  best round count found in validation ("Finishing"). The leaderboard shows the validation loss
+  best round count found in validation ("Finishing"). If there is time left (a quarter of the
+  budget) and the data is not too large (under 1 million values), two more seeds of the winning
+  settings are trained and averaged, and kept only if that scores at least as well on the
+  validation rows. The leaderboard shows the validation loss
   the search aimed at, and the scores on the rows set aside.
   Tuning optimises RMSE for numbers and log loss for classes.
 
 ## The model files
 
 **`<target>-<engine>.fasttree.json`** is what the Predict step loads. It is one JSON file with
-`format: "fasttree-model"`, the engine name and version, the task, the target name, class labels,
+`format: "fasttree-model"`, a `formatVersion` (1, or 2 when the file holds an average), the engine name and version, the task, the target name, class labels,
 the feature columns in order with their types, the category-to-code mappings, the chosen settings,
 the scores, and the library's own model as a string. Where they apply it also holds the correction
 of chances, the cut-off, the rules, how each column was spread in training (for the moved-data
-check), the second model of a mix with its share, and for a forecast one model per look-ahead.
-Files saved by earlier versions still load.
+check), the second model of a mix with its share, and for a forecast one model per look-ahead. Version 2
+adds `members`: several models of one library, each with a weight (weights add up to 1), averaged
+in probability space; the first member is the main `nativeModel`. Version 1 files still load, as
+do files saved by earlier versions. For Python, the raw download of an averaged model is a JSON
+file `{"models": [{"engine", "weight", "model"}, ...]}`: run each model and add up
+weight times output.
 
 **Raw model for Python** is the library's native model on its own: `<target>.xgboost.json` (XGBoost
 JSON) or `<target>.lightgbm.txt` (LightGBM text). The note "What Python needs to know" beside the
@@ -306,13 +348,14 @@ What could come next is in [ROADMAP.md](ROADMAP.md).
 
 ## Building from source
 
-Prerequisites: Emscripten 7.0.4 (for example from Homebrew), CMake 3.28 or newer, Ninja, Node 24,
+Prerequisites: Emscripten 7.0.5 (for example from Homebrew), CMake 3.28 or newer, Ninja, Node 24,
 and a native C++ compiler for the parity test. The Python check also needs
 [uv](https://docs.astral.sh/uv/).
 
 ```sh
 git submodule update --init --recursive   # XGBoost v3.4.2, LightGBM v4.7.0 and their submodules
-engine/build.sh wasm                      # builds fasttree.wasm into web/src/engine/gen/
+engine/build.sh wasm                      # builds fasttree.wasm and, after it, fasttree-mt.wasm into
+                                          # web/src/engine/gen/ (engine/build.sh wasm-mt: only the threaded one)
 cd web
 npm ci
 npm run dev                               # development server
@@ -320,12 +363,18 @@ npm run build                             # static site in web/dist/
 ```
 
 `web/dist/` is a plain static site with relative URLs: copy it to any web host, at the root or under
-a sub-path. It needs no special headers. The test suite serves it under `/fasttree/`, as GitHub
+a sub-path. It needs no special headers: on a host that sends none (GitHub Pages), the service
+worker adds them and the page reloads once; on a host that sends them itself, nothing more is
+needed. Without them the page still works, on one thread per model. The test suite serves it under `/fasttree/`, as GitHub
 Pages would.
 
-Every push to `main` is built, unit-tested and published to GitHub Pages by
-[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) (the engine build is cached, so
-most runs take a couple of minutes).
+Every push to `main` is built (Emscripten 7.0.5), unit-tested, checked against a speed baseline
+and published to GitHub Pages by [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml);
+a separate parity job (native against WebAssembly) must pass before the page is published. The
+engine build is cached, so most runs take a couple of minutes. The speed check
+(`npm run profile:check`) compares the cost of each training stage with
+`web/scripts/profile-baseline.json`, by relative cost, so a slower runner does not fail it. After a
+real speed-up or slowdown, refresh the baseline with `npm run profile:baseline`.
 
 ## Tests
 
@@ -334,6 +383,8 @@ most runs take a couple of minutes).
 | `cd web && npm test` | Unit tests (Vitest): CSV parsing, type and task detection, encoding, splits, sampler, pruner, metrics, tuner against the real engine, model files, prediction and its reasons, decimal commas and dates, data warnings, graph numbers, data checks and made columns, baselines, score ranges, the tree reader, the page's suggestions and undo, helper workers, several labels, weighted rare answers, the cut-off, forecasting (one and several series, steps in time), worker protocol, filter conditions, page state. |
 | `cd web && npm run test:highmem` | Opt-in (about 14 s and 2.5 GB of memory, skipped by `npm test`): the engine wrapper with the heap filled past 2 GB. |
 | `engine/test/parity.sh` | Builds the engine natively and to WebAssembly and compares 12 training cases (see above). Ends with `parity ok: 12 cases`. |
+| `cd web && npm run profile:check` | Speed regression gate: trains a 20,000-row case, times each stage and fails when a stage costs clearly more than in `web/scripts/profile-baseline.json`. Also runs in CI. |
+| `cd web && npm run quality` | Accuracy benchmark (not part of `npm test`): trains the real path on a few data sets with a fixed time (`QUALITY_BUDGET_MS`, 30 s by default) and prints held-out scores as JSON (`QUALITY_OUT=file` writes them). `Iris.csv` is in the repo; the other files are not and are read from `QUALITY_DATA_DIR` (default: the repo root). A data set whose file is missing is skipped. |
 | `cd web && npm run python-check` | Exports raw models from the WebAssembly build and checks them in the Python `xgboost` and `lightgbm` packages. Creates `web/scripts/.venv` with uv. Then runs exported **Python code** projects and compares their answers with the page's. |
 | `cd web && npm run e2e` | Browser end-to-end tests (Playwright) in Chrome (Chromium) against the production build served under `/fasttree/`: train, download, predict, reload a model file, Stop, a three-class target, the example data, the row filter (simple and SQL), graphs, a row typed by hand, the "why" column, a reload that keeps the session, Excel and Parquet files, decimal commas, the give-away warning, working offline, several labels in one column and several yes/no columns, weighting rare answers, the cut-off slider, the grid of true against given answers, a forecast with its check on held-back history and a saved forecasting model used on a newer file, bad files, the licence notices, no console errors, no requests to other origins, and a page that stays responsive while training. Run `npx playwright install chromium` once first. |
 | `cd web && npm run e2e:all` | The same tests in Chrome, Firefox and WebKit, for a release. Run `npx playwright install` once first. |
@@ -342,26 +393,27 @@ most runs take a couple of minutes).
 
 ```
 engine/
-  CMakeLists.txt      builds both libraries, the shim and the WebAssembly module
-  build.sh            engine/build.sh wasm | native
+  CMakeLists.txt      builds both libraries, the shim and the WebAssembly modules (plain and threaded)
+  build.sh            engine/build.sh wasm | wasm-mt | native
   src/                the C shim (ft_api.h and its XGBoost and LightGBM halves)
   test/               native vs WebAssembly parity test
   third_party/        xgboost (v3.4.2) and lightgbm (v4.7.0) submodules
 web/
   src/engine/         typed wrapper over the WebAssembly module (gen/ holds the build output)
   src/data/           CSV parsing, column and task detection, encoding, splits
-  src/tuner/          seeded RNG, search spaces, TPE sampler, pruner, metrics, trials, scheduler
-  src/model/          .fasttree.json files and prediction
+  src/tuner/          seeded RNG, search spaces, warm starts, sampling ladder, TPE sampler, pruner,
+                      metrics, trials, scheduler, helper workers, the finish (mix, seeds, correction)
+  src/model/          .fasttree.json files, prediction, Python export, the one-file model page
   src/worker/         Web Worker and its message protocol (only the worker loads WebAssembly)
   src/filter/         the row filter: conditions to SQL, and the DuckDB session (loaded on demand)
   src/import/         Excel and Parquet files turned into CSV (loaded on demand)
   src/ui/             the page (Preact)
   tests/              unit tests
   e2e/                Playwright tests
-  scripts/            Python check
-  public/             files copied into the site as-is (third-party notices, the service worker,
-                      DuckDB's Parquet extension)
-docs/                 design document
+  scripts/            Python check, speed gate (profile) and accuracy benchmark (quality)
+  public/             files copied into the site as-is (third-party notices, the service worker
+                      that works offline and adds the headers for threads, DuckDB's Parquet extension)
+docs/superpowers/     the first design (specs/) and plan (plans/); history, see the notes at their top
 spike/                the throwaway feasibility spike (reference only)
 NOTICE                licences of all third-party code in the built site
 ```

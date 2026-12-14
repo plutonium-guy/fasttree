@@ -1,7 +1,17 @@
 # fasttree: no-code gradient boosting in the browser
 
 Date: 2026-12-11
-Status: draft, awaiting approval
+Status: built; superseded in several places, see the README for what is current
+
+## Changes since this design (2026-12-14)
+
+- **Threads.** A second module, `fasttree-mt.wasm` (OpenMP over pthreads, `engine/build.sh wasm-mt`, CMake option `FT_THREADS`), is used when the page is cross-origin isolated. `web/public/sw.js` adds the two headers on GitHub Pages, so the first visit reloads once. Threads per model follow the data size; the option "Same result on every computer" caps a run at 4 cores. `engine/build.sh wasm` builds both modules (about 5.9 MB and 6.6 MB). The statements below that the engine is single-threaded, has no OpenMP, or is one module are no longer true. Models still run on one thread when the page is not isolated.
+- **Search.** After the default settings, known-good "warm" settings are tried first (`web/src/tuner/warm.ts`), so the first 10 trials are not all random. Early stopping waits `5 / learning rate` rounds, between 20 and 100 (not a fixed 50). XGBoost also searches `max_bin` (63 to 255; nine parameters), LightGBM `max_bin` (63 or 255). Above 50,000 rows early trials use a quarter of the rows and only the best quarter run on all rows (`web/src/tuner/fidelity.ts`). Up to three helper workers run trials in parallel.
+- **Validation.** 20% of rows (200 or more) are set aside before the search as a final check; the validation rule below applies to the remaining 80%, and the leaderboard shows both. Final models are refit on all rows.
+- **Scope.** Also built: several labels, forecasting, a mix of both libraries, correction of chances, weights, monotone rules, hand-set settings, made and joined columns, date parts and simple text features. The Non-goals about time series and date or text features no longer hold. Settings searched and chosen are in the Details tab, not an "Advanced" disclosure. Effort labels are "30 seconds", "2 minutes", "10 minutes"; importance shows 6 columns.
+- **Models.** Model file `formatVersion` 2 adds `members` (several seeds of one library, averaged in probability space); version 1 still loads. One-file page for a model (`web/src/model/page.ts`). Shim also has row subsets, weights, contributions and `ft_set_threads`.
+- **Toolchain.** Emscripten 7.0.5 in CI and docs; XGBoost v3.4.2 and LightGBM v4.7.0 are the pins. CI also runs a parity job and a speed gate (`npm run profile:check`); an accuracy benchmark is `npm run quality`.
+- **Where the truth is.** The README describes what is built. This file is the first design only.
 
 ## Intent
 
@@ -47,7 +57,7 @@ and wants everything to run as WebAssembly in the browser.
 
 - Toolchain: Emscripten (7.0.4 installed via Homebrew). Zig's own WASM target
   cannot build these libraries (see Spike results).
-- Single-threaded WASM, 32-bit address space (4 GB ceiling). Comfortable up to
+- Single-threaded WASM (a threaded module was added later, see the changes at the top), 32-bit address space (4 GB ceiling). Comfortable up to
   a few hundred thousand rows.
 - Browsers: current desktop Chrome, Edge, Firefox, and Safari. One build for
   all of them. Product build flags are `-fwasm-exceptions -msimd128`; relaxed

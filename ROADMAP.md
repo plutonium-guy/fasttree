@@ -1,6 +1,6 @@
 # Future scope
 
-What fasttree could do next. Nothing here is built yet or promised. The order within each part is
+What fasttree could do next. Nothing here is promised, and what is already built is in the README, not here. The order within each part is
 the suggested order of work. What the page does today, and its limits, are in the
 [README](README.md).
 
@@ -35,21 +35,17 @@ by someone who does not code.
 
 ## Later: using a model
 
-- **A page for one model.** Export a single HTML file with a form that answers for one row, to hand
-  to a colleague who never opens fasttree.
 - **Export to ONNX or plain SQL**, so a model can run in a database or another program.
-- **Check over time.** Open a saved model with a new file that holds the answers, and keep a
-  history of its score over the months.
+- **A history of a model's score over time.** Today a saved model can be scored on a new file that
+  holds the answers, and the page reports whether the inputs have moved. What is missing is keeping
+  the scores, so the months can be compared.
 - **A project file** that holds the data choices, all models and the history, to move between
   computers. Today these stay in one browser.
 
 ## Later: size and speed
 
-- **Faster training on many cores.** Threads inside one model need two server headers that GitHub
-  Pages cannot set; another host could.
 - **Bigger files.** WebAssembly is limited to 4 GB here. 64-bit memory would lift that as browsers
   support it.
-- **Training on a sample first**, then on all rows with the best settings, for large files.
 - **GPU training** through WebGPU. This is research: the browser builds used here run on the
   processor only.
 
