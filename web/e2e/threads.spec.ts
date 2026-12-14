@@ -2,7 +2,7 @@
 // trains with the threaded engine; the result is still a normal model.
 import { test } from '@playwright/test';
 import { housingTrain } from './data';
-import { byId, chooseTarget, expect, uploadCsv, waitForResults, watchPage } from './helpers';
+import { TRAINING_TIMEOUT, byId, chooseTarget, expect, uploadCsv, waitForResults, watchPage } from './helpers';
 
 test('trains with the threaded engine on a cross-origin-isolated page', async ({ page, baseURL }) => {
   const problems = watchPage(page, baseURL!);
@@ -16,7 +16,8 @@ test('trains with the threaded engine on a cross-origin-isolated page', async ({
   await uploadCsv(page, housingTrain(), 600);
   await chooseTarget(page, 'price', 'regression', 'quick');
   await byId(page, 'train-button').click();
-  await waitForResults(page);
+  // Its threads share the cores with the other test workers, so finishing can take twice as long as alone.
+  await waitForResults(page, 2 * TRAINING_TIMEOUT);
   expect(wasm.some((n) => n.startsWith('fasttree-mt'))).toBe(true);
   expect(problems, 'console errors, page errors or requests to other origins').toEqual([]);
 });

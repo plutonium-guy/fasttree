@@ -88,10 +88,10 @@ export function columnCheckbox(page: Page, name: string): Locator {
 }
 
 /** Waits for training to finish and both engines to be on the leaderboard. Returns the text of each row. */
-export async function waitForResults(page: Page): Promise<string[]> {
+export async function waitForResults(page: Page, timeout = TRAINING_TIMEOUT): Promise<string[]> {
   const rows = byId(page, 'leaderboard-row');
   // The plain-words verdict is what the person sees first; the scores are one click away.
-  await expect(byId(page, 'verdict')).toBeVisible({ timeout: TRAINING_TIMEOUT });
+  await expect(byId(page, 'verdict')).toBeVisible({ timeout });
   await expect(byId(page, 'quality')).toBeVisible();
   await expect(byId(page, 'progress')).toBeHidden();
   await openDetails(page);
