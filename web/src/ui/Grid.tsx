@@ -23,7 +23,7 @@ export interface GridColumn {
 /**
  * The two answers of a yes/no-like prediction. `yes` is the answer that means yes when the pair reads
  * as yes and no; otherwise null, and the chips only tell the two apart. `second` is the answer the
- * probability is the chance of.
+ * "chance of ..." column is the chance of.
  */
 export interface Pair { second: string; yes: string | null }
 

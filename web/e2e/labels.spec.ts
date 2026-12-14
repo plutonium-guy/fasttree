@@ -87,7 +87,7 @@ test('rare answers can be weighted up, the cut-off moved, and more yes/no column
   expect(saved.schema).toMatchObject({ threshold: 0.9, balanced: true });
   // "late" is one of the columns this first model learns from.
   const strict = parseCsv(await predict(page, orders('new.csv', 200, 22, false, true), 200));
-  expect(strict.header).toEqual(['a', 'b', 'late', 'prediction', 'probability']);
+  expect(strict.header).toEqual(['a', 'b', 'late', 'prediction', 'chance of yes']);
   for (const r of strict.rows) expect(r[3]).toBe(Number(r[4]) >= 0.9 ? 'yes' : 'no');
   await expect(byId(page, 'kept-note')).toBeVisible();
   await page.waitForTimeout(600);

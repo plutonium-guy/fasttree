@@ -287,7 +287,7 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { rea
     added = ['prediction'];
     for (let r = 0; r < enc.rows; r++) cells.push([formatValue(raw[r]!)]);
   } else if (s.task === 'binary') {
-    added = ['prediction', 'probability'];
+    added = ['prediction', `chance of ${s.classLabels[1] ?? ''}`];
     for (let r = 0; r < enc.rows; r++) {
       const p = raw[r]!;
       cells.push([(p >= thresholdOf(s) ? s.classLabels[1] : s.classLabels[0]) ?? '', formatProbability(p)]);

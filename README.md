@@ -306,8 +306,8 @@ download lists what you must reproduce:
 - for each categorical column, the code of every category (codes start at 0);
 - missing values, and categories the model never saw, are passed as `NaN`;
 - for classification, the class labels in index order. Binary models output the probability of
-  class 1, the second label; the note names it, as in `The "probability" column is the chance of
-  "yes".` Multiclass models output one probability per class.
+  class 1, the second label; the note names it, as in `The "chance of yes" column is the model's
+  probability of "yes".` Multiclass models output one probability per class.
 
 XGBoost:
 

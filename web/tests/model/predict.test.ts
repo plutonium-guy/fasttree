@@ -86,7 +86,7 @@ describe.each(['xgboost', 'lightgbm'] as EngineName[])('predictTable regression/
     expect(m.schema.classLabels).toEqual(['no', 'yes']);
     const res = predictTable(engine, m, await parseCsv(NEW));
     const rows = parse(res.csv);
-    expect(rows[0]).toEqual(['a', 'b', 'city', 'note', 'prediction', 'probability']);
+    expect(rows[0]).toEqual(['a', 'b', 'city', 'note', 'prediction', 'chance of yes']);
     for (const r of rows.slice(1)) {
       const pr = Number(r[5]);
       expect(pr).toBeGreaterThanOrEqual(0);
@@ -157,9 +157,9 @@ describe('predictTable details', () => {
 
   it('renames new columns that collide with existing headers', async () => {
     const m = await trainModel('lightgbm', 'binary');
-    const t = await parseCsv('a,b,city,prediction,probability\n0.5,0.5,Rome,p,q\n0.1,0.1,Oslo,p,q');
+    const t = await parseCsv('a,b,city,prediction,chance of yes\n0.5,0.5,Rome,p,q\n0.1,0.1,Oslo,p,q');
     const rows = parse(predictTable(engine, m, t).csv);
-    expect(rows[0]).toEqual(['a', 'b', 'city', 'prediction', 'probability', 'prediction_2', 'probability_2']);
+    expect(rows[0]).toEqual(['a', 'b', 'city', 'prediction', 'chance of yes', 'prediction_2', 'chance of yes_2']);
     expect(rows[1]!.slice(3, 5)).toEqual(['p', 'q']);
     const t2 = await parseCsv('a,b,city,prediction,prediction_2\n0.5,0.5,Rome,p,q');
     const m2 = await trainModel('xgboost', 'regression');
@@ -228,7 +228,7 @@ describe.each(['xgboost', 'lightgbm'] as EngineName[])('reasons: %s', (name) => 
     expect(reg[0]).toEqual(['a', 'b', 'city', 'note', 'prediction', 'why']);
     expect(reg[1]![5]).toMatch(/^a \+\d/);
     const bin = parse(predictTable(engine, await trainModel(name, 'binary'), await parseCsv(NEW), { reasons: true }).csv);
-    expect(bin[0]).toEqual(['a', 'b', 'city', 'note', 'prediction', 'probability', 'why']);
+    expect(bin[0]).toEqual(['a', 'b', 'city', 'note', 'prediction', 'chance of yes', 'why']);
     expect(bin[1]![6]).toMatch(/\((for|against)\)/);
   });
 });

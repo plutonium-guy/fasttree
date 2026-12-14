@@ -277,7 +277,7 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
             )}
             {p.probabilityOf !== null && (
               <p class="hint" data-testid="probability-of">
-                The "probability" column is the chance of "{p.probabilityOf}".
+                The "chance of {p.probabilityOf}" column is how likely the answer "{p.probabilityOf}" is.
               </p>
             )}
             {p.unseenCategories > 0 && (
