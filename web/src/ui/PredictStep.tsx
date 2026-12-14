@@ -10,7 +10,7 @@ import { NextChart } from './ForecastChart';
 import { Outlook } from './Outlook';
 import { yesOf } from './tidy';
 import { TryOne } from './TryOne';
-import { downloadText } from './download';
+import { downloadBytes, downloadText } from './download';
 import type { Schema } from '../data/encode';
 import { labelNames } from '../model/labels';
 import type { PredictionResult } from '../model/predict';
@@ -27,7 +27,38 @@ const LEVELS = { large: 'moved a lot', some: 'moved a little', same: 'the same',
 const ANSWERS_SHOWN = 100;
 
 /** The answers as a table, the model's own columns marked, with the file to take away. */
-function Answers({ p }: { p: PredictionResult }) {
+function Answers({ p, from }: { p: PredictionResult; from: string | null }) {
+  const [writing, setWriting] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const excelFirst = from !== null && /\.(xlsx|xlsm)$/i.test(from);
+  const saveExcel = async () => {
+    // Short files are done at once; the note appears only when the wait is noticeable.
+    const timer = setTimeout(() => setWriting(true), 300);
+    setProblem(null);
+    try {
+      const { writeXlsx } = await import('../import/xlsxWrite');
+      const rows = Papa.parse<string[]>(p.csv, { skipEmptyLines: true }).data;
+      const base = (from ?? '').replace(/\.[^.]*$/, '').replace(/[\\/:*?"<>|]/g, ' ').trim();
+      const word = p.forecast ? 'forecast' : 'predictions';
+      const bytes = await writeXlsx(rows, { sheetName: word === 'forecast' ? 'Forecast' : 'Predictions', highlight: p.added ?? (p.forecast ? (rows[0] ?? []).filter((h) => h.startsWith(p.forecast!.target)) : []) });
+      downloadBytes(base ? `${base} ${word}.xlsx` : `${word}.xlsx`, bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : 'The Excel file could not be made. Download the CSV instead.');
+    } finally {
+      clearTimeout(timer);
+      setWriting(false);
+    }
+  };
+  const excelButton = (
+    <button type="button" class={excelFirst ? 'primary' : ''} data-testid="download-xlsx" disabled={writing} onClick={() => void saveExcel()}>
+      <Icon name="down" /> {writing ? 'Preparing the Excel file…' : p.forecast ? 'Download the forecast as Excel' : 'Download as Excel'}
+    </button>
+  );
+  const csvButton = (
+    <button type="button" class={excelFirst ? '' : 'primary'} data-testid="download-predictions" onClick={() => downloadText(p.forecast ? 'forecast.csv' : 'predictions.csv', p.csv, 'text/csv')}>
+      <Icon name="down" /> {p.forecast ? 'Download the forecast' : 'Download the predictions'}{excelFirst ? ' as CSV' : ''}
+    </button>
+  );
   const { columns, rows } = useMemo(() => {
     const [headers = [], ...rows] = Papa.parse<string[]>(p.csv, { preview: ANSWERS_SHOWN + 1, skipEmptyLines: true }).data;
     const added = new Set(p.added ?? (p.forecast ? headers.filter((h) => h.startsWith(p.forecast!.target)) : []));
@@ -54,9 +85,8 @@ function Answers({ p }: { p: PredictionResult }) {
     <div class="answers">
       <div class="answers-bar">
         <span class="chip">{p.rows > rows.length ? `first ${rows.length}` : 'every row'}</span>
-      <button type="button" class="primary" data-testid="download-predictions" onClick={() => downloadText(p.forecast ? 'forecast.csv' : 'predictions.csv', p.csv, 'text/csv')}>
-        <Icon name="down" /> {p.forecast ? 'Download the forecast' : 'Download the predictions'}
-      </button>
+      {excelFirst ? <>{excelButton}{csvButton}</> : <>{csvButton}{excelButton}</>}
+      {problem && <span class="warning" role="alert">{problem}</span>}
       </div>
       <Grid columns={columns} rows={rows} testId="answers-grid" label="The model’s answers" />
     </div>
@@ -200,7 +230,7 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                   {p.forecast.seriesCount > 1 ? ` for ${p.forecast.seriesCount} series` : ''}{p.forecast.outlook ? '.' : `: the next ${p.forecast.ahead}.`}
                 </p>
                 {p.forecast.outlook ? <Outlook view={p.forecast} /> : <NextChart view={p.forecast} />}
-                <Answers p={p} />
+                <Answers p={p} from={state.predictedFrom} />
                 {(p.forecast.gaps > 0 || p.forecast.short > 0 || p.forecast.dropped > 0 || p.forecast.blind > 0 || p.forecast.filled > 0) && (
                   <p class="warning" data-testid="forecast-warning">
                     {p.forecast.dropped > 0 && `${p.forecast.dropped.toLocaleString('en-US')} ${p.forecast.dropped === 1 ? 'row' : 'rows'} of the history had no readable date or value and ${p.forecast.dropped === 1 ? 'was' : 'were'} left out. `}
@@ -221,7 +251,7 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                 <p class="status">
                   Predicted {p.rows.toLocaleString('en-US')} {p.rows === 1 ? 'row' : 'rows'}.
                 </p>
-                <Answers p={p} />
+                <Answers p={p} from={state.predictedFrom} />
               </>
             )}
             {p.probabilityOf !== null && (

@@ -1,5 +1,6 @@
 // The main path, in one browser session: train on Quick, download the model, predict on new data,
 // then load the downloaded model on a fresh page and get the same predictions.
+import { unzipSync, strFromU8 } from 'fflate';
 import { test, type BrowserContext, type Page } from '@playwright/test';
 import { housingNew, housingTrain, parseCsv } from './data';
 import {
@@ -142,6 +143,20 @@ test('predicts on a CSV with reordered columns and an extra column', async () =>
     expect(Number.isFinite(Number(r[input.header.length]))).toBe(true);
   });
   predictions = text;
+});
+
+test('downloads the same predictions as an Excel file', async () => {
+  const [d] = await Promise.all([page.waitForEvent('download'), byId(page, 'download-xlsx').click()]);
+  expect(d.suggestedFilename()).toMatch(/predictions\.xlsx$/);
+  const chunks: Buffer[] = [];
+  for await (const c of await d.createReadStream()) chunks.push(c as Buffer);
+  const bytes = new Uint8Array(Buffer.concat(chunks));
+  expect(String.fromCharCode(bytes[0]!, bytes[1]!)).toBe('PK');
+  const files = unzipSync(bytes);
+  const sheet = strFromU8(files['xl/worksheets/sheet1.xml']!);
+  expect(sheet).toContain('<t>prediction</t>');
+  // One row of cells for the header and one for each of the 50 predicted rows.
+  expect(sheet.match(/<row /g)).toHaveLength(51);
 });
 
 test('a fresh page loads the downloaded model file and predicts the same', async ({ browser, baseURL }) => {
