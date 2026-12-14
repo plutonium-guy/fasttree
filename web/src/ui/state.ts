@@ -306,6 +306,8 @@ export interface AppState {
   loadedModel: LoadedModel | null;
   useLoaded: boolean;
   prediction: PredictionResult | null;
+  /** Name of the file the last predictions were made from. */
+  predictedFrom: string | null;
   error: string | null;
   /** Engine versions learned from results or model files; a fact of this build, kept for the whole session. */
   versions: Partial<Record<EngineName, string>>;
@@ -316,6 +318,7 @@ export interface AppState {
 export const initialState: AppState = {
   busy: null,
   fileName: null,
+  predictedFrom: null,
   csv: null,
   source: null,
   current: null,
@@ -1047,12 +1050,13 @@ function onUi(state: AppState, e: UiEvent): AppState {
       if (!canPredict(s)) return s;
       // A forecasting model takes a history, not rows to fill in.
       if (activeSchema(s)?.forecast) {
-        return { ...s, busy: 'predict', prediction: null, error: null, outbox: [{ type: 'forecast', modelIndex: s.useLoaded ? 'loaded' : 0, file: e.file }] };
+        return { ...s, busy: 'predict', prediction: null, predictedFrom: e.file.name, error: null, outbox: [{ type: 'forecast', modelIndex: s.useLoaded ? 'loaded' : 0, file: e.file }] };
       }
       return {
         ...s,
         busy: 'predict',
         prediction: null,
+        predictedFrom: e.file.name,
         error: null,
         outbox: [{ type: 'predict', modelIndex: s.useLoaded ? 'loaded' : 0, file: e.file, ...(e.reasons ? { reasons: true } : {}) }],
       };
