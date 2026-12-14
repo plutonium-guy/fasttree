@@ -1582,3 +1582,15 @@ fieldset.known legend { font-weight: 400; margin-bottom: 4px; }
 
 .plain-start { max-width: 46rem; margin: 0 auto; padding: 60px 20px; }
 .guides { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0 0 12px; padding: 0; list-style: none; }
+
+/* The less used downloads, behind one button so a phone's top is not crowded. */
+.more-downloads { position: relative; }
+.more-downloads > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font: inherit; min-height: 2.25rem; box-sizing: border-box; }
+.more-downloads > summary::-webkit-details-marker { display: none; }
+.more-downloads > summary:hover { background: var(--raised); }
+.more-downloads > summary:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+.more-list { position: absolute; right: 0; z-index: 6; margin-top: 4px; display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 8px; min-width: 16rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); }
+.more-list button { text-align: left; justify-content: flex-start; }
+@media (max-width: 800px) {
+  .more-list { left: 0; right: auto; min-width: min(16rem, 80vw); }
+}

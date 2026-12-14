@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { unzipSync } from 'fflate';
 import { csvFile } from './data';
-import { TRAINING_TIMEOUT, byId, expect, openTab, test, uploadCsv } from './helpers';
+import { TRAINING_TIMEOUT, byId, expect, openMenuOf, openTab, test, uploadCsv } from './helpers';
 
 test('an example is trained by hand from a suggestion, looked into, changed, and gone back to', async ({ page }) => {
   await page.goto('./');
@@ -30,6 +30,7 @@ test('an example is trained by hand from a suggestion, looked into, changed, and
   await expect(byId(page, 'tree').locator('.tree-node.is-on')).not.toHaveCount(0);
   await expect(byId(page, 'leaderboard-row')).toHaveCount(1);
 
+  await openMenuOf(byId(page, 'download-python'));
   const [d] = await Promise.all([page.waitForEvent('download'), byId(page, 'download-python').click()]);
   const files = unzipSync(readFileSync((await d.path())!));
   expect(Object.keys(files).sort()).toEqual(['model.fasttree.json', 'predict.py', 'requirements.txt']);
