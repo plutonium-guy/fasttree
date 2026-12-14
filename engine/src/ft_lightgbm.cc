@@ -153,6 +153,7 @@ std::shared_ptr<Dataset> LgbCreateDataset(const DatasetSpec& spec) {
     if (!reference) throw Error("reference dataset is predict-only; pass the training dataset");
   }
   std::string params = DatasetParams();
+  if (MaxBin() > 0 && !spec.reference) params += " max_bin=" + std::to_string(MaxBin());
   if (!spec.cat_idx.empty()) {
     params += " categorical_feature=";
     for (size_t i = 0; i < spec.cat_idx.size(); ++i) {

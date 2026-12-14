@@ -23,6 +23,8 @@ interface FakeDataset extends Dataset {
   engine: EngineName;
   y: Float32Array | null;
   reference: FakeDataset | undefined;
+  /** The max_bin set when it was made (0: default). */
+  bins: number;
   freed: boolean;
 }
 
@@ -47,6 +49,9 @@ export class FakeEngine implements Engine {
   private trialCount: Record<EngineName, number> = { xgboost: 0, lightgbm: 0 };
   private trainSets: Record<EngineName, FakeDataset[]> = { xgboost: [], lightgbm: [] };
 
+  maxBin = 0;
+  setMaxBin(n: number): void { this.maxBin = n; }
+
   constructor(private opts: FakeOptions = {}) {}
 
   now = (): number => this.time;
@@ -59,7 +64,7 @@ export class FakeEngine implements Engine {
                 _catIdx: number[], reference?: Dataset): Dataset {
     const ds: FakeDataset = {
       id: this.datasets.length, engine, rows, cols, y: y ? Float32Array.from(y) : null,
-      reference: reference as FakeDataset | undefined, freed: false,
+      reference: reference as FakeDataset | undefined, bins: this.maxBin, freed: false,
       free: () => {
         if (ds.freed) throw new Error('dataset freed twice');
         ds.freed = true;

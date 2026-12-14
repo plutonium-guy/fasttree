@@ -35,6 +35,7 @@ namespace {
 
 thread_local std::string g_last_error;
 int g_threads = 1;
+int g_max_bin = 0;
 
 void SetError(std::string msg) { g_last_error = std::move(msg); }
 
@@ -155,6 +156,7 @@ int CreateDataset(int engine, ft::DatasetSpec spec, const int* cat_idx, int n_ca
 }  // namespace
 
 int ft::Threads() { return g_threads; }
+int ft::MaxBin() { return g_max_bin; }
 
 extern "C" {
 
@@ -173,6 +175,8 @@ const char* ft_engine_version(int engine) {
       return nullptr;
   }
 }
+
+void ft_set_max_bin(int max_bin) { g_max_bin = max_bin > 1 ? max_bin : 0; }
 
 int ft_set_threads(int threads) {
 #ifdef _OPENMP

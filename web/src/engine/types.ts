@@ -24,6 +24,8 @@ export interface Engine {
   maxThreads?(): number;
   /** Threads later calls use, at most `maxThreads()`; returns the count in use. */
   setThreads?(threads: number): number;
+  /** LightGBM: bin training datasets made from now on into at most this many bins (0: the library default). */
+  setMaxBin?(maxBin: number): void;
   /** Copies `x` into the engine for `createDatasetRows`. */
   uploadMatrix?(x: Float32Array, rows: number, cols: number): Matrix;
   /**

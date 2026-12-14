@@ -26,11 +26,12 @@ describe('SPACES', () => {
       row('bagging_fraction', 'float', 0.5, 1, false),
       row('lambda_l1', 'float', 0.001, 10, true),
       row('lambda_l2', 'float', 0.001, 10, true),
+      row('max_bin', 'int', 63, 255, false),
     ]);
   });
   it('defaults', () => {
     expect(DEFAULTS.xgboost).toEqual({ eta: 0.3, max_depth: 6, min_child_weight: 1, subsample: 1, colsample_bytree: 1, lambda: 1, alpha: 0, gamma: 0, max_bin: 256 });
-    expect(DEFAULTS.lightgbm).toEqual({ learning_rate: 0.1, num_leaves: 31, min_data_in_leaf: 20, feature_fraction: 1, bagging_fraction: 1, lambda_l1: 0, lambda_l2: 0 });
+    expect(DEFAULTS.lightgbm).toEqual({ learning_rate: 0.1, num_leaves: 31, min_data_in_leaf: 20, feature_fraction: 1, bagging_fraction: 1, lambda_l1: 0, lambda_l2: 0, max_bin: 255 });
   });
 });
 
@@ -58,5 +59,14 @@ describe('engineParams', () => {
     expect(o.num_leaves).toBe(31);
     expect(o.min_data_in_leaf).toBe(7);
     expect(engineParams('xgboost', 'regression', 0, { ...xp, max_depth: 5.7 }, 1).max_depth).toBe(6);
+  });
+});
+
+describe('LightGBM bins', () => {
+  it('snaps to 63 or 255', async () => {
+    const { snapBins, snapParams } = await import('../../src/tuner/spaces');
+    expect([63, 100, 158, 159, 255].map(snapBins)).toEqual([63, 63, 63, 255, 255]);
+    expect(snapParams('lightgbm', { max_bin: 70, num_leaves: 9 })).toEqual({ max_bin: 63, num_leaves: 9 });
+    expect(snapParams('xgboost', { max_bin: 70 })).toEqual({ max_bin: 70 });
   });
 });

@@ -186,3 +186,32 @@ describe('patience', () => {
     expect(patience({ max_depth: 3 })).toBe(50);
   });
 });
+
+describe('LightGBM bins', () => {
+  const lgb = () => {
+    const fake = new FakeEngine();
+    return { fake, data: prepareData(fake, 'lightgbm', enc, folds, 'regression', 0) };
+  };
+  it('builds the other bins only when a trial asks, once, and frees them', async () => {
+    const { fake, data } = lgb();
+    expect(fake.datasetsCreated).toBe(4);
+    expect(data.foldsFor(255)).toBe(data.folds);
+    expect(fake.datasetsCreated).toBe(4);
+    await runTrial(fake, 'lightgbm', data, { ...DEFAULTS.lightgbm, max_bin: 63 }, [], ctl(fake, { rounds: 2 }));
+    expect(fake.datasetsCreated).toBe(8);
+    expect(fake.datasets.slice(4).every((d) => d.bins === 63)).toBe(true);
+    expect(fake.datasets.slice(0, 4).every((d) => d.bins === 0)).toBe(true);
+    expect(fake.maxBin).toBe(0);
+    await runTrial(fake, 'lightgbm', data, { ...DEFAULTS.lightgbm, max_bin: 100 }, [], ctl(fake, { rounds: 2 }));
+    expect(fake.datasetsCreated).toBe(8); // 100 snaps to 63: cached
+    data.free();
+    expect(fake.datasetsFreed).toBe(8);
+  });
+  it('does not pass max_bin to the booster', async () => {
+    const { fake, data } = lgb();
+    await runTrial(fake, 'lightgbm', data, { ...DEFAULTS.lightgbm, max_bin: 255 }, [], ctl(fake, { rounds: 1 }));
+    expect(fake.boosters[0]!.params).not.toHaveProperty('max_bin');
+    expect(fake.datasetsCreated).toBe(4);
+    data.free();
+  });
+});

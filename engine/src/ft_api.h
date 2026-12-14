@@ -23,6 +23,10 @@ const char* ft_engine_version(int engine);
    module was started with. */
 int ft_set_threads(int threads);
 
+/* LightGBM only: the max_bin the next training datasets are binned with (0 = the library's 255).
+   Takes effect for datasets created after the call; XGBoost ignores it. */
+void ft_set_max_bin(int max_bin);
+
 /* data: row-major rows*cols float32, NaN = missing. labels may be NULL (predict-only).
    cat_idx: column indexes holding integer category codes. reference: the training
    dataset when creating a validation dataset (NULL otherwise). The shim copies what it needs;

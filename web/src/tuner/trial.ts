@@ -4,9 +4,11 @@ import { pick, takeRows, targetsOf, type Encoded } from '../data/encode';
 import type { Fold } from '../data/split';
 import { computeScores, holdoutCheck, type CheckSet, type HoldoutCheck, type Scores } from './metrics';
 import { shouldPrune } from './pruner';
-import { engineParams, type Params } from './spaces';
+import { engineParams, snapBins, type Params } from './spaces';
 import type { FinishedTrial } from './tpe';
 
+/** LightGBM's own bin count: the folds built without asking for one. */
+const DEFAULT_BINS = 255;
 const MAX_ROUNDS = 2000;
 /** Rounds without a better score before a trial stops: a slow learner needs longer to show progress. */
 export function patience(params: Params): number {
@@ -36,14 +38,20 @@ export interface TrialControl {
   /** Train exactly this many rounds: no early stop, no pruning. */
   rounds?: number;
 }
+export type FoldSet = { train: Dataset; valid: Dataset; yValid: Float32Array; label: number }[];
 export interface PreparedData {
   task: Task;
   numClass: number;
   cols: number;
   catIdx: number[];
   monotone?: number[];
-  /** One entry per fold; for several labels, one per fold and label (`label` says which). */
-  folds: { train: Dataset; valid: Dataset; yValid: Float32Array; label: number }[];
+  /** One entry per fold; for several labels, one per fold and label (`label` says which). Binned the library's default way. */
+  folds: FoldSet;
+  /**
+   * The same folds binned into at most `maxBin` bins (LightGBM only; built on first ask and kept until `free`).
+   * Without `maxBin`, or when it is the default, the folds above.
+   */
+  foldsFor(maxBin?: number): FoldSet;
   free(): void;
 }
 
@@ -70,39 +78,59 @@ export function prepareData(engine: Engine, name: EngineName, e: Encoded, folds:
   const free = () => {
     while (created.length) created.pop()!.free();
   };
-  const matrix = engine.uploadMatrix && engine.createDatasetRows ? engine.uploadMatrix(e.x, e.rows, e.cols) : null;
-  try {
-    const targets = targetsOf(e);
-    const out = folds.flatMap((f) => {
-      const trainIdx = sample < 1 ? sampleRows(f.train, sample) : f.train;
-      const make = matrix
-        ? (idx: Int32Array, y: Float32Array, ref: Dataset | undefined, w: Float32Array | undefined) =>
-          engine.createDatasetRows!(name, matrix, idx, y, e.catIdx, ref, w, ref === undefined)
-        : (() => {
-          const tr = takeRows(e, trainIdx);
-          const va = takeRows(e, f.valid);
-          return (idx: Int32Array, y: Float32Array, ref: Dataset | undefined, w: Float32Array | undefined) => {
-            const rows = idx === trainIdx ? tr : va;
-            return engine.createDataset(name, rows.x, rows.rows, e.cols, y, e.catIdx, ref, w);
-          };
-        })();
-      return targets.map((t, label) => {
-        const w = t.weights;
-        const train = make(trainIdx, pick(t.y, trainIdx), undefined, w && pick(w, trainIdx));
-        created.push(train);
-        // Weighted rows count the same way in the validation metric, so the search aims at what was asked for.
-        const yValid = pick(t.y, f.valid);
-        const valid = make(f.valid, yValid, train, w && pick(w, f.valid));
-        created.push(valid);
-        return { train, valid, yValid, label };
+  const build = (): FoldSet => {
+    const matrix = engine.uploadMatrix && engine.createDatasetRows ? engine.uploadMatrix(e.x, e.rows, e.cols) : null;
+    try {
+      const targets = targetsOf(e);
+      return folds.flatMap((f) => {
+        const trainIdx = sample < 1 ? sampleRows(f.train, sample) : f.train;
+        const make = matrix
+          ? (idx: Int32Array, y: Float32Array, ref: Dataset | undefined, w: Float32Array | undefined) =>
+            engine.createDatasetRows!(name, matrix, idx, y, e.catIdx, ref, w, ref === undefined)
+          : (() => {
+            const tr = takeRows(e, trainIdx);
+            const va = takeRows(e, f.valid);
+            return (idx: Int32Array, y: Float32Array, ref: Dataset | undefined, w: Float32Array | undefined) => {
+              const rows = idx === trainIdx ? tr : va;
+              return engine.createDataset(name, rows.x, rows.rows, e.cols, y, e.catIdx, ref, w);
+            };
+          })();
+        return targets.map((t, label) => {
+          const w = t.weights;
+          const train = make(trainIdx, pick(t.y, trainIdx), undefined, w && pick(w, trainIdx));
+          created.push(train);
+          // Weighted rows count the same way in the validation metric, so the search aims at what was asked for.
+          const yValid = pick(t.y, f.valid);
+          const valid = make(f.valid, yValid, train, w && pick(w, f.valid));
+          created.push(valid);
+          return { train, valid, yValid, label };
+        });
       });
-    });
-    return { task, numClass, cols: e.cols, catIdx: e.catIdx, ...(e.monotone ? { monotone: e.monotone } : {}), folds: out, free };
+    } finally {
+      matrix?.free();
+    }
+  };
+  const byBins = new Map<number, FoldSet>();
+  try {
+    const base = build();
+    const foldsFor = (maxBin?: number): FoldSet => {
+      if (maxBin === undefined || maxBin === DEFAULT_BINS || name !== 'lightgbm' || !engine.setMaxBin) return base;
+      let set = byBins.get(maxBin);
+      if (!set) {
+        engine.setMaxBin(maxBin);
+        try {
+          set = build();
+        } finally {
+          engine.setMaxBin(0);
+        }
+        byBins.set(maxBin, set);
+      }
+      return set;
+    };
+    return { task, numClass, cols: e.cols, catIdx: e.catIdx, ...(e.monotone ? { monotone: e.monotone } : {}), folds: base, foldsFor, free };
   } catch (err) {
     free();
     throw err;
-  } finally {
-    matrix?.free();
   }
 }
 
@@ -116,7 +144,8 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
   const boosters: Booster[] = [];
   try {
     const p = engineParams(name, data.task, data.numClass, params, ctl.seed ?? DEFAULT_SEED, data.monotone);
-    for (const f of data.folds) {
+    const folds = data.foldsFor(name === 'lightgbm' && params.max_bin !== undefined ? snapBins(params.max_bin) : undefined);
+    for (const f of folds) {
       const b = engine.createBooster(name, f.train, p);
       boosters.push(b);
       b.setValid(f.valid);
@@ -156,7 +185,7 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
         break;
       }
     }
-    const { oof, ...rest } = averageScores(data, boosters, bestRound, value);
+    const { oof, ...rest } = averageScores(data, folds, boosters, bestRound, value);
     const leads = history.every((h) => value < h.value);
     return { params, value, bestRound, curve, ...rest, state, ...(leads ? { oof } : {}) };
   } finally {
@@ -164,12 +193,12 @@ export async function runTrial(engine: Engine, name: EngineName, data: PreparedD
   }
 }
 
-function averageScores(data: PreparedData, boosters: Booster[], bestRound: number, tuning: number): { scores: Scores; check: HoldoutCheck; oof: Float64Array[] } {
+function averageScores(data: PreparedData, folds: FoldSet, boosters: Booster[], bestRound: number, tuning: number): { scores: Scores; check: HoldoutCheck; oof: Float64Array[] } {
   const sums: Record<string, number> = {};
   const counts: Record<string, number> = {};
   const sets: CheckSet[] = [];
   let numOutputs = 1;
-  data.folds.forEach((f, i) => {
+  folds.forEach((f, i) => {
     const b = boosters[i]!;
     const pred = b.predict(f.valid, bestRound);
     numOutputs = b.numOutputs();

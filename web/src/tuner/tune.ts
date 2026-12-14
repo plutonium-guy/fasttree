@@ -5,7 +5,7 @@ import { makeSplits } from '../data/split';
 import { refitModel, splitTask, type Helper, type Refit } from './helper';
 import type { HoldoutCheck, Scores } from './metrics';
 import { Rng } from './rng';
-import { DEFAULTS, SPACES, engineParams, type Params } from './spaces';
+import { DEFAULTS, SPACES, engineParams, snapParams, type Params } from './spaces';
 import { LADDER_MIN_ROWS, SAMPLE_SHARE, worthPromoting } from './fidelity';
 import { warmStarts } from './warm';
 import { suggest, type FinishedTrial } from './tpe';
@@ -128,7 +128,7 @@ export async function tune(engine: Engine, e: Encoded, task: Task, numClass: num
     // The defaults and anything that did well on the sample run on all rows; the rest are tried on the sample first.
     const promoted = ladder && !first ? s.promote.shift() : undefined;
     const rough = ladder && !first && !s.firstFailed && !promoted;
-    const params = opts.hand ? handParams(s.name, opts.hand) : first ? { ...DEFAULTS[s.name] } : promoted ?? (s.warm.length > 0 ? s.warm.shift()! : suggest(SPACES[s.name], rough ? s.rough : s.history, s.rng));
+    const params = snapParams(s.name, opts.hand ? handParams(s.name, opts.hand) : first ? { ...DEFAULTS[s.name] } : promoted ?? (s.warm.length > 0 ? s.warm.shift()! : suggest(SPACES[s.name], rough ? s.rough : s.history, s.rng)));
     const trialDeadline = opts.hand ? Infinity : first ? trialStart + budget / 4 : deadline;
     const onRound = (round: number) => {
       if (round % PROGRESS_EVERY === 0) progress();
