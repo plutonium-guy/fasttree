@@ -10,9 +10,19 @@ endif()
 set(FT_THIRD_PARTY ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
 # WASM: native exceptions and 128-bit SIMD for every target, upstream included.
-# Never -mrelaxed-simd; no pthreads.
+# Never -mrelaxed-simd.
+# FT_THREADS builds the second module, fasttree-mt: the same code with OpenMP on
+# Emscripten's pthreads. Browsers only run it on a cross-origin-isolated page
+# (SharedArrayBuffer); the plain module stays the fallback everywhere else.
+option(FT_THREADS "Build the threaded WASM module (OpenMP over pthreads)" OFF)
+if(FT_THREADS AND NOT EMSCRIPTEN)
+  message(FATAL_ERROR "FT_THREADS is only for the WASM build")
+endif()
 if(EMSCRIPTEN)
   set(FT_WASM_FLAGS "-fwasm-exceptions -msimd128")
+  if(FT_THREADS)
+    string(APPEND FT_WASM_FLAGS " -pthread")
+  endif()
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${FT_WASM_FLAGS}")
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${FT_WASM_FLAGS}")
 else()
@@ -26,7 +36,16 @@ else()
 endif()
 
 # ---- upstream libraries (pinned submodules, never edited) -------------------
-set(USE_OPENMP OFF CACHE BOOL "" FORCE)
+if(FT_THREADS)
+  # Emscripten ships LLVM's OpenMP runtime: -fopenmp compiles and links it.
+  set(OpenMP_C_FLAGS "-fopenmp" CACHE STRING "" FORCE)
+  set(OpenMP_CXX_FLAGS "-fopenmp" CACHE STRING "" FORCE)
+  set(OpenMP_C_LIB_NAMES "" CACHE STRING "" FORCE)
+  set(OpenMP_CXX_LIB_NAMES "" CACHE STRING "" FORCE)
+  set(USE_OPENMP ON CACHE BOOL "" FORCE)
+else()
+  set(USE_OPENMP OFF CACHE BOOL "" FORCE)
+endif()
 set(BUILD_STATIC_LIB ON CACHE BOOL "" FORCE)
 set(BUILD_CLI OFF CACHE BOOL "" FORCE)
 # Keep libxgboost.a in the build dir instead of the submodule's lib/.
@@ -56,6 +75,9 @@ file(GLOB FT_SHIM_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cc
 add_library(ftshim STATIC ${FT_SHIM_SOURCES})
 target_include_directories(ftshim PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(ftshim PRIVATE FT_LIGHTGBM_VERSION="${FT_LIGHTGBM_VERSION}")
+if(FT_THREADS)
+  target_compile_options(ftshim PRIVATE -fopenmp)
+endif()
 target_link_libraries(ftshim PUBLIC xgboost dmlc _lightgbm nanoarrow_static)
 target_include_directories(ftshim PUBLIC
   ${FT_THIRD_PARTY}/xgboost/include
@@ -69,7 +91,9 @@ if(EMSCRIPTEN)
     _free
     _ft_last_error
     _ft_engine_version
+    _ft_set_threads
     _ft_dataset_create
+    _ft_dataset_create_rows
     _ft_dataset_set_weights
     _ft_dataset_free
     _ft_booster_create
@@ -85,12 +109,25 @@ if(EMSCRIPTEN)
     _ft_booster_free
   )
   set(FT_EXPORTED_RUNTIME_METHODS
-    HEAPU8 HEAP32 HEAPF32 HEAPF64 UTF8ToString stringToNewUTF8 lengthBytesUTF8)
+    HEAPU8 HEAP32 HEAPF32 HEAPF64 UTF8ToString stringToNewUTF8 lengthBytesUTF8 ENV)
   list(JOIN FT_EXPORTED_FUNCTIONS "," FT_EXPORTED_FUNCTIONS_CSV)
   list(JOIN FT_EXPORTED_RUNTIME_METHODS "," FT_EXPORTED_RUNTIME_METHODS_CSV)
 
   add_executable(fasttree ${CMAKE_CURRENT_SOURCE_DIR}/src/ft_api.h)
   set_target_properties(fasttree PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".js")
+  if(FT_THREADS)
+    set_target_properties(fasttree PROPERTIES OUTPUT_NAME fasttree-mt)
+    # Every thread is started with the module (OpenMP waits on its team, so a
+    # thread cannot be started later from a busy worker). The page says how many
+    # in the module argument ftThreads; OMP_THREAD_LIMIT is set to the same count.
+    target_link_options(fasttree PRIVATE
+      -pthread
+      -fopenmp
+      "-sPTHREAD_POOL_SIZE=Module['ftThreads']||1"
+      -sDEFAULT_PTHREAD_STACK_SIZE=2MB
+      -Wno-pthreads-mem-growth
+    )
+  endif()
   target_link_libraries(fasttree PRIVATE ftshim)
   target_link_options(fasttree PRIVATE
     -fwasm-exceptions

@@ -1,4 +1,10 @@
-// Keeps the page working without a connection. Everything it stores comes from this site.
+// Keeps the page working without a connection, and lets it use threads. Everything it stores comes
+// from this site.
+//
+// Threads: the training engine can run on several cores, but a browser only allows the shared
+// memory that needs on a page sent with two headers (COOP and COEP, "cross-origin isolated").
+// GitHub Pages cannot send them, so this worker adds them to every file of the site it hands out.
+// The page asks for nothing from other sites, so the stricter rules change nothing else.
 // Files with a content hash in their name never change, so the stored copy is used first;
 // the page itself is fetched fresh when a connection is there.
 const CACHE = 'fasttree-v1';
@@ -18,6 +24,17 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+/** The same response with the headers that make the page cross-origin isolated. */
+function isolated(response) {
+  // Errors and opaque responses cannot be rebuilt; they are passed on as they are.
+  if (!response || response.status === 0 || response.type === 'opaque' || response.type === 'opaqueredirect') return response;
+  const headers = new Headers(response.headers);
+  headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+  headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
+  headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 async function store(request, response) {
   if (response.ok && response.status === 200) {
     const cache = await caches.open(CACHE);
@@ -32,7 +49,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || url.origin !== self.location.origin) return;
   const hashed = url.pathname.includes('/assets/');
   if (hashed) {
-    event.respondWith(caches.match(request, MATCH).then((hit) => hit ?? fetch(request).then((r) => store(request, r))));
+    event.respondWith(caches.match(request, MATCH).then((hit) => hit ?? fetch(request).then((r) => store(request, r))).then(isolated));
     return;
   }
   event.respondWith(
@@ -45,7 +62,8 @@ self.addEventListener('fetch', (event) => {
           if (request.mode !== 'navigate') return Response.error();
           return caches.match('./index.html', MATCH).then((page) => page ?? Response.error());
         }),
-      ),
+      )
+      .then(isolated),
   );
 });
 

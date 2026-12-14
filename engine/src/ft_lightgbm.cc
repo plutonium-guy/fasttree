@@ -15,12 +15,17 @@ void Check(int rc) {
 
 // Settings LightGBM reads only when a Dataset is constructed, so they cannot
 // come from the booster parameter string: the global-constraint
-// feature_pre_filter=false, plus single-threaded, silent construction.
-constexpr const char* kDatasetParams = "feature_pre_filter=false num_threads=1 verbosity=-1";
+// feature_pre_filter=false, plus silent construction on the threads in use.
+std::string DatasetParams() {
+  return "feature_pre_filter=false verbosity=-1 num_threads=" + std::to_string(Threads());
+}
+
+std::string PredictParams() { return "num_threads=" + std::to_string(Threads()); }
 
 struct LgbDataset : Dataset {
   DatasetHandle handle = nullptr;  // nullptr for a predict-only dataset
   std::vector<float> matrix;       // row-major copy for LGBM_BoosterPredictForMat
+  bool raw = true;                 // false: training only, the matrix was let go once binned
   ~LgbDataset() override {
     if (handle) LGBM_DatasetFree(handle);
   }
@@ -68,11 +73,11 @@ class LgbBooster : public Booster {
   int NumOutputs() const override { return num_outputs_; }
 
   void Predict(const Dataset& data, int num_iteration, double* out, int out_len) override {
-    const LgbDataset& ds = AsLgb(data);
+    const LgbDataset& ds = Raw(data);
     int64_t len = 0;
     Check(LGBM_BoosterPredictForMat(handle_, ds.matrix.data(), C_API_DTYPE_FLOAT32, ds.rows, ds.cols, 1,
                                     C_API_PREDICT_NORMAL, 0, num_iteration > 0 ? num_iteration : -1,
-                                    "num_threads=1", &len, out));
+                                    PredictParams().c_str(), &len, out));
     if (len != out_len) {
       throw Error("LightGBM returned " + std::to_string(len) + " predictions, expected " +
                   std::to_string(out_len));
@@ -80,11 +85,11 @@ class LgbBooster : public Booster {
   }
 
   void Contrib(const Dataset& data, int num_iteration, double* out, int out_len) override {
-    const LgbDataset& ds = AsLgb(data);
+    const LgbDataset& ds = Raw(data);
     int64_t len = 0;
     Check(LGBM_BoosterPredictForMat(handle_, ds.matrix.data(), C_API_DTYPE_FLOAT32, ds.rows, ds.cols, 1,
                                     C_API_PREDICT_CONTRIB, 0, num_iteration > 0 ? num_iteration : -1,
-                                    "num_threads=1", &len, out));
+                                    PredictParams().c_str(), &len, out));
     if (len != out_len) {
       throw Error("LightGBM returned " + std::to_string(len) + " contributions, expected " +
                   std::to_string(out_len));
@@ -116,6 +121,12 @@ class LgbBooster : public Booster {
     if (!train_) throw Error("a loaded booster has no training data; it can only predict and save");
   }
 
+  static const LgbDataset& Raw(const Dataset& data) {
+    const LgbDataset& ds = AsLgb(data);
+    if (!ds.raw) throw Error("this dataset was made for training only and cannot be predicted");
+    return ds;
+  }
+
   BoosterHandle handle_;
   DatasetPtr train_;
   DatasetPtr valid_;
@@ -127,7 +138,11 @@ class LgbBooster : public Booster {
 
 std::shared_ptr<Dataset> LgbCreateDataset(const DatasetSpec& spec) {
   auto ds = std::make_shared<LgbDataset>();
-  ds->matrix.assign(spec.data, spec.data + static_cast<size_t>(spec.rows) * spec.cols);
+  if (spec.owned) {
+    ds->matrix.swap(*spec.owned);
+  } else {
+    ds->matrix.assign(spec.data, spec.data + static_cast<size_t>(spec.rows) * spec.cols);
+  }
   // A predict-only dataset is only ever passed to LGBM_BoosterPredictForMat,
   // which takes the raw matrix; no LightGBM Dataset (binning) is needed.
   if (!spec.labels) return ds;
@@ -137,7 +152,7 @@ std::shared_ptr<Dataset> LgbCreateDataset(const DatasetSpec& spec) {
     reference = AsLgb(*spec.reference).handle;
     if (!reference) throw Error("reference dataset is predict-only; pass the training dataset");
   }
-  std::string params = kDatasetParams;
+  std::string params = DatasetParams();
   if (!spec.cat_idx.empty()) {
     params += " categorical_feature=";
     for (size_t i = 0; i < spec.cat_idx.size(); ++i) {
@@ -148,6 +163,11 @@ std::shared_ptr<Dataset> LgbCreateDataset(const DatasetSpec& spec) {
   Check(LGBM_DatasetCreateFromMat(ds->matrix.data(), C_API_DTYPE_FLOAT32, spec.rows, spec.cols, 1,
                                   params.c_str(), reference, &ds->handle));
   Check(LGBM_DatasetSetField(ds->handle, "label", spec.labels, spec.rows, C_API_DTYPE_FLOAT32));
+  if (!spec.keep_raw) {
+    // The bins are all training needs; the raw copy would only cost memory.
+    std::vector<float>().swap(ds->matrix);
+    ds->raw = false;
+  }
   return ds;
 }
 

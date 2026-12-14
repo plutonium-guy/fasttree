@@ -3,28 +3,57 @@
 import rawCreateModule from './gen/fasttree.js';
 import type { CreateModule, FasttreeModule } from './fasttree-module';
 import { EngineError } from './types';
-import type { Engine, Dataset, Booster } from './types';
+import type { Engine, Dataset, Booster, Matrix } from './types';
 import type { EngineName } from '../types';
 
-export type { Engine, Dataset, Booster } from './types';
+export type { Engine, Dataset, Booster, Matrix } from './types';
 export { EngineError } from './types';
 export type { EngineName } from '../types';
 
 export interface LoadOptions {
   /** Silence the module's stdout/stderr (e.g. LightGBM fatal messages). */
   quiet?: boolean;
+  /**
+   * Threads to start the engine with. More than 1 loads the threaded module, which needs a
+   * cross-origin-isolated page (see public/sw.js); without one, or when absent, see `autoThreads`.
+   */
+  threads?: number;
+}
+
+/** Most threads one engine starts: past this the libraries gain little on the data a page holds. */
+export const MAX_THREADS = 8;
+
+/** True when this context can run the threaded module (shared memory is allowed). */
+export function canThread(): boolean {
+  const g = globalThis as { crossOriginIsolated?: boolean; process?: { env?: Record<string, string | undefined> } };
+  if (typeof SharedArrayBuffer === 'undefined') return false;
+  if (g.crossOriginIsolated === true) return true;
+  // Node has shared memory without isolation; the threaded module is only used there when asked for.
+  return g.process?.env?.FASTTREE_THREADS !== undefined;
+}
+
+/** The threads an engine gets when none are asked for: every core but one, or 1 without shared memory. */
+export function autoThreads(cores = (globalThis as { navigator?: { hardwareConcurrency?: number } }).navigator?.hardwareConcurrency ?? 1): number {
+  if (!canThread()) return 1;
+  const asked = Number((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.FASTTREE_THREADS);
+  if (Number.isFinite(asked) && asked >= 1) return Math.min(MAX_THREADS, Math.floor(asked));
+  return Math.max(1, Math.min(MAX_THREADS, Math.floor(cores) - 1));
 }
 
 /** An Engine that can also report the WASM heap size (for leak checks). */
 export interface EngineHandle extends Engine {
   heapBytes(): number;
+  maxThreads(): number;
+  setThreads(threads: number): number;
+  uploadMatrix(x: Float32Array, rows: number, cols: number): Matrix;
+  createDatasetRows: NonNullable<Engine['createDatasetRows']>;
 }
 
 const createModule = rawCreateModule as CreateModule;
 
 const ENGINE_ID: Record<EngineName, number> = { xgboost: 0, lightgbm: 1 };
 
-function makeEngine(M: FasttreeModule): EngineHandle {
+function makeEngine(M: FasttreeModule, maxThreads = 1): EngineHandle {
   const lastError = (): string => {
     const p = M._ft_last_error() >>> 0;
     return (p ? M.UTF8ToString(p) : '') || 'unknown engine error';
@@ -47,6 +76,11 @@ function makeEngine(M: FasttreeModule): EngineHandle {
     for (const p of ptrs) M._free(p);
   };
   const readPtr = (outPtr: number): number => (M.HEAP32[outPtr >>> 2] ?? 0) >>> 0;
+  /** 8 bytes kept for small results (one metric, one count), so a round allocates nothing. */
+  const scratch = M._malloc(8) >>> 0;
+  if (!scratch) throw new EngineError('WASM out of memory');
+  // A stand-in module in tests may lack the thread call: it then runs on one thread.
+  let threads = typeof M._ft_set_threads === 'function' ? M._ft_set_threads(maxThreads) : 1;
   const id = (engine: EngineName): number => {
     const v = ENGINE_ID[engine];
     if (v === undefined) throw new EngineError(`unknown engine: ${String(engine)}`);
@@ -72,8 +106,42 @@ function makeEngine(M: FasttreeModule): EngineHandle {
     return d;
   };
 
+  class WasmMatrix implements Matrix {
+    ptr: number;
+    constructor(ptr: number, readonly rows: number, readonly cols: number) { this.ptr = ptr; }
+    live(): number {
+      if (!this.ptr) throw new EngineError('matrix has been freed');
+      return this.ptr;
+    }
+    free(): void {
+      if (!this.ptr) return;
+      M._free(this.ptr);
+      this.ptr = 0;
+    }
+  }
+
+  const asMatrix = (m: Matrix): WasmMatrix => {
+    if (!(m instanceof WasmMatrix)) throw new EngineError('matrix was not uploaded to this engine');
+    return m;
+  };
+
+  /** Gives `ds` its weights, freeing it if the engine refuses them. */
+  const withWeights = (ds: WasmDataset, weights: Float32Array | undefined, ptrs: number[]): WasmDataset => {
+    if (!weights) return ds;
+    try {
+      const wp = alloc(ptrs, weights.byteLength);
+      M.HEAPF32.set(weights, wp >>> 2);
+      check(M._ft_dataset_set_weights(ds.live(), wp, ds.rows));
+    } catch (err) {
+      ds.free();
+      throw err;
+    }
+    return ds;
+  };
+
   class WasmBooster implements Booster {
     ptr: number;
+    private outputs = 0;
     constructor(ptr: number) { this.ptr = ptr; }
     private live(): number {
       if (!this.ptr) throw new EngineError('booster has been freed');
@@ -86,24 +154,16 @@ function makeEngine(M: FasttreeModule): EngineHandle {
       check(M._ft_booster_update(this.live()));
     }
     evalValid(): number {
-      const ptrs: number[] = [];
-      try {
-        const out = alloc(ptrs, 8);
-        check(M._ft_booster_eval(this.live(), out));
-        return M.HEAPF64[out >>> 3] ?? NaN;
-      } finally {
-        freeAll(ptrs);
-      }
+      check(M._ft_booster_eval(this.live(), scratch));
+      return M.HEAPF64[scratch >>> 3] ?? NaN;
     }
     numOutputs(): number {
-      const ptrs: number[] = [];
-      try {
-        const out = alloc(ptrs, 4);
-        check(M._ft_booster_num_outputs(this.live(), out));
-        return M.HEAP32[out >>> 2] ?? 0;
-      } finally {
-        freeAll(ptrs);
+      // Fixed when the booster is made or loaded.
+      if (!this.outputs) {
+        check(M._ft_booster_num_outputs(this.live(), scratch));
+        this.outputs = M.HEAP32[scratch >>> 2] ?? 0;
       }
+      return this.outputs;
     }
     predict(data: Dataset, numIteration = 0): Float64Array {
       const ds = asDataset(data);
@@ -161,6 +221,46 @@ function makeEngine(M: FasttreeModule): EngineHandle {
   return {
     heapBytes: () => M.HEAPU8.byteLength,
 
+    maxThreads: () => maxThreads,
+
+    setThreads(n) {
+      const want = Math.max(1, Math.min(maxThreads, Math.floor(n)));
+      if (want !== threads && typeof M._ft_set_threads === 'function') threads = M._ft_set_threads(want);
+      return threads;
+    },
+
+    uploadMatrix(x, rows, cols) {
+      if (x.length !== rows * cols) throw new EngineError(`x has ${x.length} values, expected ${rows * cols}`);
+      const p = M._malloc(Math.max(x.byteLength, 1)) >>> 0;
+      if (!p) throw new EngineError('WASM out of memory');
+      M.HEAPF32.set(x, p >>> 2);
+      return new WasmMatrix(p, rows, cols);
+    },
+
+    createDatasetRows(engine, m, idx, y, catIdx, reference, weights, trainOnly = false) {
+      const src = asMatrix(m);
+      if (y.length !== idx.length) throw new EngineError(`y has ${y.length} values, expected ${idx.length}`);
+      if (weights && weights.length !== idx.length) throw new EngineError('weights need one value per row');
+      const ref = reference ? asDataset(reference).live() : 0;
+      const ptrs: number[] = [];
+      try {
+        const ip = alloc(ptrs, idx.byteLength);
+        M.HEAP32.set(idx, ip >>> 2);
+        const yp = alloc(ptrs, y.byteLength);
+        M.HEAPF32.set(y, yp >>> 2);
+        let cp = 0;
+        if (catIdx.length > 0) {
+          cp = alloc(ptrs, catIdx.length * 4);
+          M.HEAP32.set(catIdx, cp >>> 2);
+        }
+        const out = alloc(ptrs, 4);
+        check(M._ft_dataset_create_rows(id(engine), src.live(), src.rows, src.cols, ip, idx.length, yp, cp, catIdx.length, ref, trainOnly ? 0 : 1, out));
+        return withWeights(new WasmDataset(readPtr(out), idx.length, src.cols), weights, ptrs);
+      } finally {
+        freeAll(ptrs);
+      }
+    },
+
     version(engine) {
       const p = M._ft_engine_version(id(engine)) >>> 0;
       if (!p) throw new EngineError(lastError());
@@ -188,25 +288,16 @@ function makeEngine(M: FasttreeModule): EngineHandle {
         }
         const out = alloc(ptrs, 4);
         check(M._ft_dataset_create(id(engine), xp, rows, cols, yp, cp, catIdx.length, ref, out));
-        const ds = new WasmDataset(readPtr(out), rows, cols);
-        if (weights) {
-          try {
-            const wp = alloc(ptrs, weights.byteLength);
-            M.HEAPF32.set(weights, wp >>> 2);
-            check(M._ft_dataset_set_weights(ds.live(), wp, rows));
-          } catch (err) {
-            ds.free();
-            throw err;
-          }
-        }
-        return ds;
+        return withWeights(new WasmDataset(readPtr(out), rows, cols), weights, ptrs);
       } finally {
         freeAll(ptrs);
       }
     },
 
     createBooster(engine, train, params) {
-      const text = Object.entries(params).map(([k, v]) => `${k}=${v}`).join('\n');
+      // The thread count is the engine's to decide, whatever the settings say.
+      const own = { ...params, ...(engine === 'xgboost' ? { nthread: threads } : { num_threads: threads }) };
+      const text = Object.entries(own).map(([k, v]) => `${k}=${v}`).join('\n');
       const ptrs: number[] = [];
       try {
         const pp = M.stringToNewUTF8(text) >>> 0;
@@ -240,36 +331,62 @@ function makeEngine(M: FasttreeModule): EngineHandle {
 export const LOAD_FAILED_MESSAGE =
   'Could not start the training engine. Check your connection and reload the page; if it keeps failing, update your browser.';
 
-/** Instantiates the WASM module. `create` is replaceable for tests. */
-export async function instantiate(opts: LoadOptions, create: CreateModule = createModule): Promise<EngineHandle> {
-  const wasmUrl = new URL('./gen/fasttree.wasm', import.meta.url).href;
+/** The threaded module, loaded only where it can run so other pages never fetch it. */
+async function threadedModule(): Promise<CreateModule> {
+  // @ts-expect-error TS7016: untyped generated JavaScript
+  const m = (await import('./gen/fasttree-mt.js')) as { default: CreateModule };
+  return m.default;
+}
+
+/**
+ * Instantiates the WASM module: the threaded one when more than one thread is asked for and the
+ * page allows shared memory, else the plain one. `create` is replaceable for tests (plain module only).
+ */
+export async function instantiate(opts: LoadOptions, create?: CreateModule): Promise<EngineHandle> {
+  const threads = create ? 1 : Math.max(1, Math.min(MAX_THREADS, Math.floor(opts.threads ?? autoThreads())));
+  const threaded = threads > 1 && canThread();
+  const wasmUrl = (threaded ? new URL('./gen/fasttree-mt.wasm', import.meta.url) : new URL('./gen/fasttree.wasm', import.meta.url)).href;
   try {
-    const M = await create({
+    const make = create ?? (threaded ? await threadedModule() : createModule);
+    const M = await make({
       locateFile: (path) => (path.endsWith('.wasm') ? wasmUrl : path),
       ...(opts.quiet ? { print: () => {}, printErr: () => {} } : {}),
+      ...(threaded ? {
+        ftThreads: threads,
+        // OpenMP must never ask for more threads than were started with the module. Idle threads
+        // sleep after 1 ms instead of spinning for 200: between rounds the tab must not burn the cores.
+        preRun: [(m: FasttreeModule) => {
+          m.ENV.OMP_THREAD_LIMIT = String(threads);
+          m.ENV.OMP_NUM_THREADS = String(threads);
+          m.ENV.KMP_BLOCKTIME = '1';
+        }],
+      } : {}),
     });
-    return makeEngine(M);
+    return makeEngine(M, threaded ? threads : 1);
   } catch (e) {
     throw new EngineError(LOAD_FAILED_MESSAGE, { cause: e });
   }
 }
 
 /**
- * A loader that shares one instance between calls without options. A failed load is not
- * cached: the next call tries again. With `quiet` every call gets its own instance.
+ * A loader that shares one instance between calls with the same thread count. A failed load is
+ * not cached: the next call tries again. With `quiet` every call gets its own instance.
  */
 export function sharedLoader(inst: (opts: LoadOptions) => Promise<EngineHandle>): (opts?: LoadOptions) => Promise<EngineHandle> {
-  let shared: Promise<EngineHandle> | undefined;
+  const shared = new Map<number | undefined, Promise<EngineHandle>>();
   return (opts: LoadOptions = {}) => {
     if (opts.quiet) return inst(opts);
-    if (!shared) {
-      const p = inst(opts);
-      shared = p;
-      p.catch(() => {
-        if (shared === p) shared = undefined;
+    const key = opts.threads;
+    let p = shared.get(key);
+    if (!p) {
+      const made = inst(opts);
+      p = made;
+      shared.set(key, made);
+      made.catch(() => {
+        if (shared.get(key) === made) shared.delete(key);
       });
     }
-    return shared;
+    return p;
   };
 }
 

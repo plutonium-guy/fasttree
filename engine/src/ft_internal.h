@@ -39,7 +39,15 @@ struct DatasetSpec {
   const float* labels;           // nullptr = predict-only
   std::vector<int> cat_idx;      // sorted, unique, in range
   DatasetPtr reference;          // same engine, or nullptr
+  // The rows of `data` in a buffer the engine may take over instead of copying (or nullptr).
+  std::vector<float>* owned = nullptr;
+  // false: a dataset with labels that is only trained on; the engine may drop its raw values
+  // once they are binned, and predicting it is refused.
+  bool keep_raw = true;
 };
+
+// Threads each library call may use (ft_set_threads); 1 in the single-threaded build.
+int Threads();
 
 // "key=value" pairs in caller order.
 using Params = std::vector<std::pair<std::string, std::string>>;

@@ -6,7 +6,7 @@ import { yieldToEvents } from './yield';
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
 const core = new HelperCore(
-  { loadEngine: () => loadEngine(), now: () => performance.now(), yieldToEvents },
+  { loadEngine: (threads) => loadEngine(threads ? { threads } : {}), now: () => performance.now(), yieldToEvents },
   (r: HelperResponse) => scope.postMessage(r),
 );
 

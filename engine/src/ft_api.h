@@ -18,6 +18,11 @@ const char* ft_last_error(void);
 /* Library version of the engine, e.g. "3.4.2"; NULL (and ft_last_error set) for an unknown engine. */
 const char* ft_engine_version(int engine);
 
+/* Threads every later call may use; returns the count now in use. The single-threaded build always
+   uses 1. Call it before anything else in the threaded build: it cannot exceed the threads the
+   module was started with. */
+int ft_set_threads(int threads);
+
 /* data: row-major rows*cols float32, NaN = missing. labels may be NULL (predict-only).
    cat_idx: column indexes holding integer category codes. reference: the training
    dataset when creating a validation dataset (NULL otherwise). The shim copies what it needs;
@@ -26,6 +31,14 @@ const char* ft_engine_version(int engine);
 int ft_dataset_create(int engine, const float* data, int rows, int cols,
                       const float* labels, const int* cat_idx, int n_cat,
                       const FtDataset* reference, FtDataset** out);
+/* Like ft_dataset_create, for the rows row_idx[0..rows) of a larger row-major matrix of data_rows
+   rows, so a caller with one matrix and several subsets of it uploads the matrix once. labels (and
+   later weights) are for the chosen rows, in row_idx order. keep_raw = 0 marks a training-only
+   dataset with labels: the engine may let go of its raw values once binned, and predicting it fails. */
+int ft_dataset_create_rows(int engine, const float* data, int data_rows, int cols,
+                           const int* row_idx, int rows, const float* labels,
+                           const int* cat_idx, int n_cat, const FtDataset* reference,
+                           int keep_raw, FtDataset** out);
 /* Gives every row of a dataset with labels a weight (rows floats, all positive). Call it before
    the dataset is used to create a booster or set as a validation set. Weighted rows count that
    much more in training and in the validation metric. */

@@ -29,7 +29,12 @@ function offlineList(): Plugin {
   };
 }
 
+/** The headers that let the page use threads (see public/sw.js, which adds them on a static host). */
+const ISOLATED = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' };
+
 export default defineConfig({
+  server: { headers: ISOLATED },
+  preview: { headers: ISOLATED },
   // Relative asset URLs, so the built site works from any sub-path (e.g. GitHub Pages /fasttree/).
   base: './',
   plugins: [preact(), offlineList()],

@@ -42,24 +42,38 @@ export interface PreparedData {
   free(): void;
 }
 
-/** Builds each fold's train/valid datasets once; every trial of this engine reuses them. */
+/**
+ * Builds each fold's train/valid datasets once; every trial of this engine reuses them.
+ * An engine that takes an uploaded matrix gets the rows once and picks each fold's rows itself, and
+ * keeps only the bins of the training rows: no copy of the rows per fold on this side.
+ */
 export function prepareData(engine: Engine, name: EngineName, e: Encoded, folds: Fold[], task: Task, numClass: number): PreparedData {
   const created: Dataset[] = [];
   const free = () => {
     while (created.length) created.pop()!.free();
   };
+  const matrix = engine.uploadMatrix && engine.createDatasetRows ? engine.uploadMatrix(e.x, e.rows, e.cols) : null;
   try {
     const targets = targetsOf(e);
     const out = folds.flatMap((f) => {
-      const tr = takeRows(e, f.train);
-      const va = takeRows(e, f.valid);
+      const make = matrix
+        ? (idx: Int32Array, y: Float32Array, ref: Dataset | undefined, w: Float32Array | undefined) =>
+          engine.createDatasetRows!(name, matrix, idx, y, e.catIdx, ref, w, ref === undefined)
+        : (() => {
+          const tr = takeRows(e, f.train);
+          const va = takeRows(e, f.valid);
+          return (idx: Int32Array, y: Float32Array, ref: Dataset | undefined, w: Float32Array | undefined) => {
+            const rows = idx === f.train ? tr : va;
+            return engine.createDataset(name, rows.x, rows.rows, e.cols, y, e.catIdx, ref, w);
+          };
+        })();
       return targets.map((t, label) => {
         const w = t.weights;
-        const train = engine.createDataset(name, tr.x, tr.rows, e.cols, pick(t.y, f.train), e.catIdx, undefined, w && pick(w, f.train));
+        const train = make(f.train, pick(t.y, f.train), undefined, w && pick(w, f.train));
         created.push(train);
         // Weighted rows count the same way in the validation metric, so the search aims at what was asked for.
         const yValid = pick(t.y, f.valid);
-        const valid = engine.createDataset(name, va.x, va.rows, e.cols, yValid, e.catIdx, train, w && pick(w, f.valid));
+        const valid = make(f.valid, yValid, train, w && pick(w, f.valid));
         created.push(valid);
         return { train, valid, yValid, label };
       });
@@ -68,6 +82,8 @@ export function prepareData(engine: Engine, name: EngineName, e: Encoded, folds:
   } catch (err) {
     free();
     throw err;
+  } finally {
+    matrix?.free();
   }
 }
 

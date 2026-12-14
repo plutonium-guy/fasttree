@@ -15,8 +15,23 @@ export function isMemoryError(e: unknown): boolean {
   return MEMORY_PATTERN.test(message);
 }
 
+/** A feature matrix copied into the engine once, for several datasets made of its rows. */
+export interface Matrix { readonly rows: number; readonly cols: number; free(): void; }
+
 export interface Engine {
   version(engine: EngineName): string;
+  /** Threads one library call can use at most (1 without the threaded build). */
+  maxThreads?(): number;
+  /** Threads later calls use, at most `maxThreads()`; returns the count in use. */
+  setThreads?(threads: number): number;
+  /** Copies `x` into the engine for `createDatasetRows`. */
+  uploadMatrix?(x: Float32Array, rows: number, cols: number): Matrix;
+  /**
+   * Like `createDataset`, for the rows `idx` of an uploaded matrix; `y` and `weights` are for those
+   * rows. `trainOnly`: the dataset is never predicted, so the engine may keep only its bins.
+   */
+  createDatasetRows?(engine: EngineName, m: Matrix, idx: Int32Array, y: Float32Array, catIdx: number[],
+                     reference?: Dataset, weights?: Float32Array, trainOnly?: boolean): Dataset;
   createDataset(engine: EngineName, x: Float32Array, rows: number, cols: number,
                 y: Float32Array | null, catIdx: number[], reference?: Dataset, weights?: Float32Array): Dataset;
   createBooster(engine: EngineName, train: Dataset, params: Record<string, string | number>): Booster;

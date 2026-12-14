@@ -9,8 +9,12 @@ export interface FasttreeModule {
   lengthBytesUTF8(s: string): number;
   _malloc(n: number): number;
   _free(p: number): void;
+  ENV: Record<string, string>;
   _ft_last_error(): number;
   _ft_engine_version(engine: number): number;
+  _ft_set_threads(threads: number): number;
+  _ft_dataset_create_rows(engine: number, data: number, dataRows: number, cols: number, rowIdx: number, rows: number,
+                          labels: number, catIdx: number, nCat: number, reference: number, keepRaw: number, out: number): number;
   _ft_dataset_create(engine: number, data: number, rows: number, cols: number, labels: number,
                      catIdx: number, nCat: number, reference: number, out: number): number;
   _ft_dataset_set_weights(ds: number, weights: number, rows: number): number;
@@ -31,6 +35,9 @@ export interface ModuleOptions {
   locateFile?: (path: string, prefix: string) => string;
   print?: (s: string) => void;
   printErr?: (s: string) => void;
+  /** Threaded module only: threads started with the module. */
+  ftThreads?: number;
+  preRun?: ((m: FasttreeModule) => void)[];
 }
 export type CreateModule = (opts?: ModuleOptions) => Promise<FasttreeModule>;
 

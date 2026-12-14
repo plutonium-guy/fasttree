@@ -1,6 +1,7 @@
-// Extra hands for the search. The libraries are built single-threaded, so more processor cores
-// are used by running whole trials side by side: each helper is another worker with its own copy
-// of the engine and the data. The tuner decides what to try; a helper only runs what it is given.
+// Extra hands for the search. Whole trials run side by side: each helper is another worker with its
+// own copy of the engine and the data. Where the page may use threads (see public/sw.js), the cores
+// left over are shared out as threads inside each trial too (`threadsFor`). The tuner decides what
+// to try; a helper only runs what it is given.
 import { targetsOf, type Encoded } from '../data/encode';
 import { makeSplits } from '../data/split';
 import { EngineError, isMemoryError, type Booster, type Dataset, type Engine } from '../engine/types';
@@ -24,7 +25,9 @@ export interface Helper {
 }
 
 export type HelperRequest =
-  | { type: 'init'; e: Encoded; task: Task; numClass: number; seed: number }
+  | { type: 'init'; e: Encoded; task: Task; numClass: number; seed: number;
+      /** Threads for the helper's engine; absent or 1: the single-threaded engine. */
+      threads?: number }
   | { type: 'trial'; id: number; name: EngineName; params: Params; history: FinishedTrial[]; msLeft: number }
   | { type: 'refit'; id: number; name: EngineName; params: Params; rounds: number }
   | { type: 'stop' };
@@ -84,7 +87,7 @@ export async function refitModel(
 export const splitTask = (task: Task): Task => (task === 'multilabel' ? 'binary' : task);
 
 export interface HelperDeps {
-  loadEngine(): Promise<Engine>;
+  loadEngine(threads?: number): Promise<Engine>;
   now(): number;
   yieldToEvents(): Promise<void>;
 }
@@ -114,7 +117,7 @@ export class HelperCore {
     const id = req.type === 'init' ? -1 : req.id;
     try {
       if (req.type === 'init') {
-        this.state = { engine: await this.deps.loadEngine(), e: req.e, task: req.task, numClass: req.numClass, seed: req.seed };
+        this.state = { engine: await this.deps.loadEngine(req.threads), e: req.e, task: req.task, numClass: req.numClass, seed: req.seed };
         return;
       }
       const s = this.state;
@@ -229,6 +232,22 @@ export class RemoteHelper implements Helper {
     this.waiting.clear();
     for (const w of all) w.reject(e);
   }
+}
+
+/**
+ * Threads worth giving one model on `cells` values (rows times columns), at most `available`.
+ * On small data the threads mostly wait for each other: measured in Node on 12 cores, LightGBM on
+ * 75,000 values ran a round 1.6 times slower on 4 threads than on 1, while on 10 million values
+ * 8 threads were 5 times faster.
+ */
+export function threadsFor(cells: number, available: number): number {
+  const most = cells < 250_000 ? 1 : cells < 2_000_000 ? 4 : 8;
+  return Math.max(1, Math.min(most, Math.floor(available)));
+}
+
+/** Threads each of `workers` trial workers may use: every core but one, shared out. */
+export function threadsEach(cores: number, workers: number): number {
+  return Math.max(1, Math.floor((Math.floor(cores) - 1) / Math.max(1, workers)));
 }
 
 /** Memory one more copy of the data needs while training, as a multiple of the feature matrix. */

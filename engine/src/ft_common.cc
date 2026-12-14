@@ -14,6 +14,10 @@
 
 #include "ft_internal.h"
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #ifndef FT_LIGHTGBM_VERSION
 #error "FT_LIGHTGBM_VERSION must be defined by the build (read from LightGBM's VERSION.txt)"
 #endif
@@ -30,6 +34,7 @@ struct FtBooster {
 namespace {
 
 thread_local std::string g_last_error;
+int g_threads = 1;
 
 void SetError(std::string msg) { g_last_error = std::move(msg); }
 
@@ -104,7 +109,52 @@ const char* XGBoostVersionString() {
   return version.c_str();
 }
 
+// Checks the arguments shared by both dataset calls and builds the dataset.
+int CreateDataset(int engine, ft::DatasetSpec spec, const int* cat_idx, int n_cat, const FtDataset* reference,
+                  FtDataset** out) {
+  if (out) *out = nullptr;
+  return Guard([&] {
+    RequireEngine(engine);
+    Require(out != nullptr, "out is NULL");
+    Require(spec.data != nullptr, "data is NULL");
+    Require(spec.rows > 0 && spec.cols > 0, "rows and cols must be positive");
+    // Sizes are computed in 32 bits on wasm32; keep rows*cols addressable.
+    Require(static_cast<long long>(spec.rows) * spec.cols <= INT32_MAX, "rows * cols exceeds 2^31-1 values");
+    Require(n_cat >= 0, "n_cat must not be negative");
+    Require(n_cat == 0 || cat_idx != nullptr, "cat_idx is NULL but n_cat > 0");
+
+    const int rows = spec.rows;
+    const int cols = spec.cols;
+    spec.cat_idx.assign(cat_idx, cat_idx + n_cat);
+    std::sort(spec.cat_idx.begin(), spec.cat_idx.end());
+    for (int c : spec.cat_idx) {
+      if (c < 0 || c >= cols) throw ft::Error("categorical column " + std::to_string(c) + " out of range");
+    }
+    Require(std::adjacent_find(spec.cat_idx.begin(), spec.cat_idx.end()) == spec.cat_idx.end(),
+            "categorical column listed twice");
+    if (reference) {
+      spec.reference = reference->impl;
+      Require(spec.reference->engine == engine, "reference dataset belongs to the other engine");
+      Require(spec.reference->cols == cols, "reference dataset has a different number of columns");
+      Require(spec.reference->cat_idx == spec.cat_idx,
+              "categorical columns differ from the reference dataset's");
+    }
+    if (!spec.labels) spec.keep_raw = true;
+
+    std::shared_ptr<ft::Dataset> ds =
+        engine == FT_XGBOOST ? ft::XgbCreateDataset(spec) : ft::LgbCreateDataset(spec);
+    ds->engine = engine;
+    ds->rows = rows;
+    ds->cols = cols;
+    ds->has_labels = spec.labels != nullptr;
+    ds->cat_idx = spec.cat_idx;
+    *out = new FtDataset{std::move(ds)};
+  });
+}
+
 }  // namespace
+
+int ft::Threads() { return g_threads; }
 
 extern "C" {
 
@@ -124,44 +174,47 @@ const char* ft_engine_version(int engine) {
   }
 }
 
+int ft_set_threads(int threads) {
+#ifdef _OPENMP
+  if (threads < 1) threads = 1;
+  omp_set_num_threads(threads);
+  g_threads = omp_get_max_threads();
+#else
+  (void)threads;
+  g_threads = 1;
+#endif
+  return g_threads;
+}
+
 int ft_dataset_create(int engine, const float* data, int rows, int cols, const float* labels,
                       const int* cat_idx, int n_cat, const FtDataset* reference, FtDataset** out) {
+  return CreateDataset(engine, ft::DatasetSpec{data, rows, cols, labels, {}, nullptr}, cat_idx, n_cat, reference,
+                       out);
+}
+
+int ft_dataset_create_rows(int engine, const float* data, int data_rows, int cols, const int* row_idx, int rows,
+                           const float* labels, const int* cat_idx, int n_cat, const FtDataset* reference,
+                           int keep_raw, FtDataset** out) {
   if (out) *out = nullptr;
-  return Guard([&] {
-    RequireEngine(engine);
-    Require(out != nullptr, "out is NULL");
+  std::vector<float> picked;
+  const int rc = Guard([&] {
     Require(data != nullptr, "data is NULL");
-    Require(rows > 0 && cols > 0, "rows and cols must be positive");
-    // Sizes are computed in 32 bits on wasm32; keep rows*cols addressable.
+    Require(row_idx != nullptr, "row_idx is NULL");
+    Require(rows > 0 && cols > 0 && data_rows > 0, "rows and cols must be positive");
+    Require(static_cast<long long>(data_rows) * cols <= INT32_MAX, "rows * cols exceeds 2^31-1 values");
     Require(static_cast<long long>(rows) * cols <= INT32_MAX, "rows * cols exceeds 2^31-1 values");
-    Require(n_cat >= 0, "n_cat must not be negative");
-    Require(n_cat == 0 || cat_idx != nullptr, "cat_idx is NULL but n_cat > 0");
-
-    ft::DatasetSpec spec{data, rows, cols, labels, {}, nullptr};
-    spec.cat_idx.assign(cat_idx, cat_idx + n_cat);
-    std::sort(spec.cat_idx.begin(), spec.cat_idx.end());
-    for (int c : spec.cat_idx) {
-      if (c < 0 || c >= cols) throw ft::Error("categorical column " + std::to_string(c) + " out of range");
+    picked.resize(static_cast<size_t>(rows) * cols);
+    for (int i = 0; i < rows; ++i) {
+      const int r = row_idx[i];
+      if (r < 0 || r >= data_rows) throw ft::Error("row " + std::to_string(r) + " out of range");
+      std::copy_n(data + static_cast<size_t>(r) * cols, cols, picked.data() + static_cast<size_t>(i) * cols);
     }
-    Require(std::adjacent_find(spec.cat_idx.begin(), spec.cat_idx.end()) == spec.cat_idx.end(),
-            "categorical column listed twice");
-    if (reference) {
-      spec.reference = reference->impl;
-      Require(spec.reference->engine == engine, "reference dataset belongs to the other engine");
-      Require(spec.reference->cols == cols, "reference dataset has a different number of columns");
-      Require(spec.reference->cat_idx == spec.cat_idx,
-              "categorical columns differ from the reference dataset's");
-    }
-
-    std::shared_ptr<ft::Dataset> ds =
-        engine == FT_XGBOOST ? ft::XgbCreateDataset(spec) : ft::LgbCreateDataset(spec);
-    ds->engine = engine;
-    ds->rows = rows;
-    ds->cols = cols;
-    ds->has_labels = labels != nullptr;
-    ds->cat_idx = spec.cat_idx;
-    *out = new FtDataset{std::move(ds)};
   });
+  if (rc != 0) return rc;
+  ft::DatasetSpec spec{picked.data(), rows, cols, labels, {}, nullptr};
+  spec.owned = &picked;
+  spec.keep_raw = keep_raw != 0;
+  return CreateDataset(engine, std::move(spec), cat_idx, n_cat, reference, out);
 }
 
 int ft_dataset_set_weights(FtDataset* ds, const float* weights, int rows) {

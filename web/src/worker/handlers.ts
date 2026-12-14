@@ -19,7 +19,7 @@ import { ModelFileError, buildModelFile, parseModelFile, type ModelFile } from '
 import { forecastNext, formatValue, predictOne, predictTable, thresholdOf, whatIf, type Truth } from '../model/predict';
 import { fileColumns, writtenCells } from '../data/reading';
 import { dataWarnings } from '../data/warnings';
-import { RemoteHelper, helperCount, splitTask, type Helper, type HelperPort } from '../tuner/helper';
+import { RemoteHelper, helperCount, splitTask, threadsEach, threadsFor, type Helper, type HelperPort } from '../tuner/helper';
 import { tune, type EngineResult, type TuneProgress } from '../tuner/tune';
 import type { Task } from '../types';
 import type { Example, Request, Response } from './protocol';
@@ -320,12 +320,16 @@ export class Handlers {
             const engine = await this.engine();
             const numClass = numClassOf(req.task, s);
             const create = this.deps.createHelper;
-            if (create) {
-              // Several labels: every label has its own copy of the rows in training.
-              const n = helperCount(this.deps.cores ?? 1, dev.x.byteLength * (dev.labels?.length ?? 1));
-              for (let i = 0; i < n; i++) {
-                helpers.push(new RemoteHelper(create(), { type: 'init', e: dev, task: req.task, numClass, seed: SEED }));
-              }
+            const cores = this.deps.cores ?? 1;
+            const cells = dev.rows * dev.cols;
+            // Several labels: every label has its own copy of the rows in training.
+            const n = create ? helperCount(cores, dev.x.byteLength * (dev.labels?.length ?? 1)) : 0;
+            // Threads (where the page allows them) share out the cores the trial workers leave.
+            const threaded = (engine.maxThreads?.() ?? 1) > 1;
+            const each = threaded ? threadsFor(cells, threadsEach(cores, 1 + n)) : 1;
+            engine.setThreads?.(each);
+            for (let i = 0; i < n; i++) {
+              helpers.push(new RemoteHelper(create!(), { type: 'init', e: dev, task: req.task, numClass, seed: SEED, ...(each > 1 ? { threads: each } : {}) }));
             }
             const results = await tune(engine, dev, req.task, numClass, {
               helpers,
@@ -347,6 +351,8 @@ export class Handlers {
             // The helpers hold copies of the data that are no longer needed.
             for (const h of helpers) h.dispose();
             helpers.length = 0;
+            // The final models train one at a time: they may have every thread.
+            engine.setThreads?.(threadsFor(cells, engine.maxThreads?.() ?? 1));
             run.phase = 'finishing';
             const candidates = await complete(engine, results);
             // Side notes about the best model: a problem here must not cost the model itself.
@@ -415,6 +421,8 @@ export class Handlers {
             throw e;
           } finally {
             for (const h of helpers) h.dispose();
+            // Predicting a file later may use every thread again.
+            this.enginePromise?.then((e) => e.setThreads?.(e.maxThreads?.() ?? 1)).catch(() => undefined);
             this.run = null;
           }
           return;
