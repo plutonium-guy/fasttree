@@ -14,6 +14,7 @@ import { Icon } from './icons';
 import { PredictStep } from './PredictStep';
 import { buildReport } from './report';
 import { RunTable } from './Runs';
+import { Surprises } from './Surprises';
 import { tilesOf } from './tiles';
 import { TreeView } from './TreeView';
 import { checkedOnSentence, formatNumber, knownEngineLabel, leaderboard, plainNumber, qualitySentence, resultLabel, resultsAreStale, tooGood, topImportance, type AppState, type Tab } from './state';
@@ -278,6 +279,7 @@ function Summary({ state, dispatch, quality }: { state: AppState; dispatch: Disp
               <Chart state={state} dispatch={dispatch} parts="main" />
             </>
           )}
+          {best.check?.kind !== 'backtest' && <Surprises list={best.surprises} target={bestModel?.schema.target ?? 'answer'} />}
         </div>
         <div class="dash-side">
           <Against state={state} />
