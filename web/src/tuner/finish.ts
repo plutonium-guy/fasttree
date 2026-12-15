@@ -8,6 +8,7 @@ import { mix, mixEach, openText } from '../model/open';
 import type { Task } from '../types';
 import { refitModel } from './helper';
 import { calibrate, computeScores, correct, fitCalibration, holdoutCheck, lossOf, reliability, scorecard, snapCut, type Calibration, type CheckSet, type Correction, type HoldoutCheck, type Scores } from './metrics';
+import { likelyRange } from './likely';
 import { validTargets } from './trial';
 import type { EngineResult } from './tune';
 
@@ -348,13 +349,37 @@ export async function finish(engine: Engine, results: EngineResult[], c: FinishC
     return { ...c.schema, calibration: cal, ...(cut !== 0.5 ? { threshold: cut } : {}) };
   };
 
+  // A number: the likely range around each answer, from the misses on rows the model had not learned
+  // from: the rows set aside, or else the search's own validation rows (models of the folds, so the range
+  // comes out a little wide rather than narrow). Never below 0 when no true answer was.
+  const floor = task === 'regression' && all.y.every((v) => v >= 0) ? 0 : undefined;
+  const withLikely = (s: Schema, testPred: Float64Array | undefined, oof: Float64Array[] | undefined): Schema => {
+    const { likely: _old, ...rest } = s;
+    if (task !== 'regression' || s.forecast) return rest;
+    let r = null;
+    if (testData) {
+      if (testPred) r = likelyRange(testData.y, testPred, floor);
+    } else if (oof && oof.length === targets.length && targets.length > 0) {
+      const y: number[] = [];
+      const p: number[] = [];
+      targets.forEach((t, i) => {
+        for (let k = 0; k < t.y.length; k++) {
+          y.push(t.y[k]!);
+          p.push(oof[i]![k]!);
+        }
+      });
+      r = likelyRange(y, p, floor);
+    }
+    return r ? { ...rest, likely: r } : rest;
+  };
+
   const testSets = (pred: Float64Array): CheckSet[] => {
     const t = targetsOf(testData!);
     return task === 'multilabel' ? t.map((x, l) => ({ y: x.y, pred: column(pred, l, numOutputs), label: l })) : [{ y: testData!.y, pred }];
   };
   const corrected = (raw: Float64Array, cal: Correction | null): Float64Array => correct(raw, task, numOutputs, cal);
 
-  interface Draft { result: EngineResult; cal: Correction | null; testPred?: Float64Array; blendWith?: { index: number; share: number; shares?: number[] } }
+  interface Draft { result: EngineResult; cal: Correction | null; testPred?: Float64Array; oof?: Float64Array[]; blendWith?: { index: number; share: number; shares?: number[] } }
   const drafts: Draft[] = results.map((r, i) => {
     const cal = calibrationOf(r.oof);
     if (!testData) return { result: r, cal: null };
@@ -387,7 +412,7 @@ export async function finish(engine: Engine, results: EngineResult[], c: FinishC
       const mean = each ? Math.min(0.99, Math.max(0.01, Number((each.shares.reduce((x, y) => x + y, 0) / each.shares.length).toFixed(2)))) : share;
       mixed = {
         result: { ...a, scores: { tuning: each ? each.value : value, ...scored.scores }, check: scored.check, trials: a.trials + b.trials },
-        cal, ...(testPred ? { testPred } : {}), blendWith: { index: 1, share: mean, ...(each ? { shares: each.shares } : {}) },
+        cal, oof, ...(testPred ? { testPred } : {}), blendWith: { index: 1, share: mean, ...(each ? { shares: each.shares } : {}) },
       };
     }
   }
@@ -417,7 +442,7 @@ export async function finish(engine: Engine, results: EngineResult[], c: FinishC
     const ib = normalised(b.importance);
     out.push({
       result: { ...mixed.result, modelText: a.modelText, importance: ia.map((v, i) => share * v + (1 - share) * (ib[i] ?? 0)) },
-      schema: schemaWith(mixed.cal),
+      schema: withLikely(schemaWith(mixed.cal), mixed.testPred, mixed.oof),
       blend: { engine: b.engine, engineVersion: b.version, nativeModel: b.modelText, params: b.params, rounds: b.rounds, weight: share, ...(mixed.blendWith.shares ? { weights: mixed.blendWith.shares } : {}) },
       checkedOn,
       ...(mixed.testPred ? { testPred: mixed.testPred } : {}),
@@ -442,11 +467,11 @@ export async function finish(engine: Engine, results: EngineResult[], c: FinishC
       const importance = each[0]!.map((_, k) => each.reduce((n, v) => n + (v[k] ?? 0), 0) / each.length);
       out.push({
         result: { ...f, scores: { tuning: avg.tuning, ...scored.scores }, check: scored.check, importance },
-        schema: schemaWith(cal), checkedOn, seeds: avg.texts, ...(testPred ? { testPred } : {}),
+        schema: withLikely(schemaWith(cal), testPred, avg.oof), checkedOn, seeds: avg.texts, ...(testPred ? { testPred } : {}),
       });
       return;
     }
-    out.push({ result: finals[i]!, schema: schemaWith(d.cal), checkedOn, ...(d.testPred ? { testPred: d.testPred } : {}) });
+    out.push({ result: finals[i]!, schema: withLikely(schemaWith(d.cal), d.testPred, d.result.oof), checkedOn, ...(d.testPred ? { testPred: d.testPred } : {}) });
   });
   return out;
 }

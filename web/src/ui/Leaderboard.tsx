@@ -8,7 +8,7 @@ import type { Dispatch } from './App';
 import { AttemptTable, ScoreLine } from './Attempts';
 import { CheckChart, hasDeeper } from './CheckChart';
 import { downloadBytes, downloadText } from './download';
-import { rangeWords, verdict } from './goals';
+import { likelyWords, rangeWords, verdict } from './goals';
 import { Groups } from './Groups';
 import { Icon } from './icons';
 import { PredictStep } from './PredictStep';
@@ -158,6 +158,7 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
   if (!best || !bestRow) return null;
   const said = verdict(state);
   const range = rangeWords(state);
+  const likely = likelyWords(state);
   const quality = qualitySentence(state);
   return (
     <section class="results" aria-labelledby="step-results">
@@ -174,6 +175,7 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
           {said && <LevelMeter level={said.level} />}
           {said && <p class="verdict-why">{said.why}</p>}
           {range && <p class="verdict-range" data-testid="range">{range}</p>}
+          {likely && <p class="verdict-range" data-testid="likely-range">{likely}</p>}
           {said && <p class="verdict-next"><strong>Next:</strong> {said.next}</p>}
         </div>
         <div class="head-actions">

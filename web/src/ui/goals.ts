@@ -164,6 +164,14 @@ export function rangeWords(s: AppState): string | null {
   return `On other rows like these, expect ${what} ${between}${r.metric === 'mae' ? ' on average' : ' of the time'}.${swing}${which}`;
 }
 
+/** How sure the likely range given with each number is, in words; null when the best model has none. */
+export function likelyWords(s: AppState): string | null {
+  const r = s.models[0]?.schema.likely;
+  if (!r) return null;
+  const width = r.times > 0 ? `about ${Math.round(r.times * 100) || '<1'}% either side of it` : `about ${plainNumber(r.plus)} either side of it`;
+  return `Each predicted number comes with a likely range, ${width}. On ${r.rows.toLocaleString('en-US')} rows the model had not learned from, ${Math.round(r.cover * 10)} in 10 true answers landed inside the range shown.`;
+}
+
 export type PipePart = 'rows' | 'columns' | 'goal' | 'engines' | 'check' | 'time';
 export interface Pipe { part: PipePart; text: string; title: string; done: boolean }
 

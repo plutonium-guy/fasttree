@@ -7,7 +7,7 @@ import type { OneAnswer, Reason } from '../model/predict';
 import type { Dispatch } from './App';
 import { WhatIfChart } from './WhatIfChart';
 import { labelNames } from '../model/labels';
-import { activeSchema, canPredict, plainNumber, type AppState } from './state';
+import { activeSchema, canPredict, plainNumber, plainNumbers, type AppState } from './state';
 
 const REASONS_SHOWN = 6;
 /** Boxes shown at first when the model has many columns: the ones that matter most. */
@@ -42,12 +42,15 @@ function reasonText(r: Reason, a: OneAnswer): string {
 function Answer({ answer, target }: { answer: OneAnswer; target: string }) {
   const shown = answer.reasons.filter((r) => r.amount !== 0).slice(0, REASONS_SHOWN);
   const max = Math.max(...shown.map((r) => Math.abs(r.amount)), 0);
+  // A number and its likely range, with digits enough to tell them apart.
+  const [number, low, high] = plainNumbers([Number(answer.prediction), ...(answer.likely ?? [])]);
   return (
     <>
       <p class="one-answer" data-testid="one-answer">
         {answer.task === 'regression' ? (
           <>
-            “{target}” would be about <strong>{plainNumber(Number(answer.prediction))}</strong>
+            “{target}” would be about <strong>{number}</strong>
+            {answer.likely && <span class="one-sure" data-testid="one-likely"> (likely {low} – {high})</span>}
           </>
         ) : answer.chances ? (
           <>This row would get {answer.prediction === '' ? <strong>none of the labels</strong> : <strong>{answer.prediction}</strong>}</>

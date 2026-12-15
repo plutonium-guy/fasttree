@@ -71,10 +71,16 @@ function rawAnswers(model, x) {
   }
   return out;
 }
-/** The answer in words: { prediction, probability|null, chances|null }. */
+/** A number's likely range [low, high], or null when the model has none: answer ± max(plus, times × |answer|), never below the floor. */
+function likelyAt(r, v) {
+  if (!r) return null;
+  var half = Math.max(r.plus, r.times * Math.abs(v)), low = v - half, high = v + half;
+  return r.floor === null ? [low, high] : [Math.max(r.floor, low), Math.max(r.floor, high)];
+}
+/** The answer in words: { prediction, probability|null, raw, likely (a number: [low, high] or null) }. */
 function answerRow(model, values) {
   var raw = rawAnswers(model, Float32Array.from(encodeRow(model, values)));
-  if (model.task === 'regression') return { prediction: String(Number(raw[0].toPrecision(9))), probability: null, raw: raw };
+  if (model.task === 'regression') return { prediction: String(Number(raw[0].toPrecision(9))), probability: null, raw: raw, likely: likelyAt(model.likely, raw[0]) };
   if (model.task === 'binary') {
     var one = raw[0] >= model.threshold;
     return { prediction: model.labels[one ? 1 : 0], probability: one ? raw[0] : 1 - raw[0], raw: raw };

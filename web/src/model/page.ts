@@ -19,6 +19,8 @@ export interface PageModel {
   /** Seed averaging: a weight per part, added up as weight x answer. Absent or null for a blend. */
   average?: number[] | null;
   calibration: unknown;
+  /** A number: its likely range, answer ± max(plus, times × |answer|), never below `floor`. */
+  likely?: { plus: number; times: number; floor: number | null; cover: number };
 }
 
 /** Why a model cannot be given as a page, or null when it can. */
@@ -87,6 +89,7 @@ export function pageModel(m: ModelFile): PageModel {
     shares: m.blend ? (m.blend.weights && m.blend.weights.length > 0 ? m.blend.weights : [m.blend.weight]) : null,
     ...(m.members ? { average: m.members.map((x) => x.weight) } : {}),
     calibration: (s.task === 'binary' ? s.calibration : s.calibrations) ?? null,
+    ...(s.task === 'regression' && s.likely ? { likely: { plus: s.likely.plus, times: s.likely.times, floor: s.likely.floor ?? null, cover: s.likely.cover } } : {}),
   };
 }
 
@@ -127,6 +130,7 @@ ${rows}
 <button type="submit">Get the answer</button>
 </form>
 <p id="answer" aria-live="polite"></p>
+${pm.likely ? `<p class="hint">The likely range is how far off the model was on rows it had not learned from: ${Math.round(pm.likely.cover * 10)} in 10 true answers landed inside it.</p>` : ''}
 <script id="model" type="application/json">${json}</script>
 <script>
 ${runtime}
@@ -136,7 +140,9 @@ document.getElementById('form').addEventListener('submit', function (ev) {
   var values = {};
   model.features.forEach(function (f, i) { values[f.name] = document.getElementById('f' + i).value; });
   var a = answerRow(model, values), out = document.getElementById('answer');
-  out.textContent = model.target + ': ' + a.prediction + (a.probability === null ? '' : ' (' + Math.round(a.probability * 100) + '% sure)');
+  var plain = function (v) { return v.toLocaleString('en-US', { maximumSignificantDigits: 4 }); };
+  out.textContent = model.target + ': ' + a.prediction + (a.probability === null ? '' : ' (' + Math.round(a.probability * 100) + '% sure)') +
+    (a.likely ? ' (likely ' + plain(a.likely[0]) + ' – ' + plain(a.likely[1]) + ')' : '');
 });
 </script>
 </body></html>
