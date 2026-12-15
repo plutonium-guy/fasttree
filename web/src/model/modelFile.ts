@@ -3,6 +3,7 @@ import type { FeatureSpec, Schema, Seen } from '../data/encode';
 import { sourcesOf, takesTwo, type Made, type MadeKind, MADE_WORDS } from '../data/recipe';
 import type { ForecastSpec, StepModel } from '../data/forecast';
 import type { DateOrder, Reading } from '../data/reading';
+import { isLikelyRange, type LikelyRange } from '../tuner/likely';
 import type { Calibration, Scores } from '../tuner/metrics';
 import type { Params } from '../tuner/spaces';
 import type { EngineResult } from '../tuner/tune';
@@ -132,7 +133,13 @@ function parseSchema(v: unknown): Schema {
     ...(v.calibration !== undefined ? { calibration: parseCalibration(v.calibration, task) } : {}),
     ...(v.calibrations !== undefined ? { calibrations: parseCalibrations(v.calibrations, task, v.classLabels.length) } : {}),
     ...(v.monotone !== undefined ? { monotone: parseMonotone(v.monotone, features) } : {}),
+    // Only a side note to each answer: one that cannot be used is dropped, not fatal.
+    ...(task === 'regression' && v.forecast === undefined && isLikelyRange(v.likely) ? { likely: likelyOf(v.likely) } : {}),
   };
+}
+
+function likelyOf(r: LikelyRange): LikelyRange {
+  return { cover: r.cover, plus: r.plus, times: r.times, rows: r.rows, ...(r.floor !== undefined ? { floor: r.floor } : {}) };
 }
 
 function parseMade(v: unknown): Made[] {
@@ -447,6 +454,10 @@ export function rawModelDownload(m: ModelFile): { filename: string; text: string
   }
   const mono = Object.entries(m.schema.monotone ?? {});
   if (mono.length > 0) lines.push('', `Made to keep to a direction: ${mono.map(([name, d]) => `${name} (${d === 1 ? 'never lowers' : 'never raises'})`).join(', ')}.`);
+  const likely = m.schema.likely;
+  if (likely) {
+    lines.push('', `fasttree gives each answer v a likely range, v - h to v + h with h = max(${likely.plus}, ${likely.times} * |v|)${likely.floor !== undefined ? `, never below ${likely.floor}` : ''}. It was measured on ${likely.rows} rows the model had not learned from, to hold ${Math.round(likely.cover * 100)}% of the true answers.`);
+  }
   if (m.blend) {
     const names = { xgboost: 'XGBoost', lightgbm: 'LightGBM' };
     lines.push(

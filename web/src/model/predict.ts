@@ -6,6 +6,7 @@ import { DataError, encodeFeatures, encodeTraining } from '../data/encode';
 import { driftOf, type Drift } from '../data/drift';
 import { futureRows, historyRows, isoDate, stepWords, stepsOf, type Future } from '../data/forecast';
 import { evaluate } from '../tuner/finish';
+import { LIKELY_FROM, LIKELY_TO, likelyAt } from '../tuner/likely';
 import { correct, type HoldoutCheck, type Scores } from '../tuner/metrics';
 import { fileColumns, fromDecimalComma, writtenCells } from '../data/reading';
 import type { Engine } from '../engine/engine';
@@ -94,6 +95,8 @@ export interface OneAnswer {
   prediction: string;
   /** One answer out of two or several: the chance the model gives its answer, 0..1. */
   probability: number | null;
+  /** A number, from a model that has one: the likely range around it, low and high. */
+  likely?: [number, number];
   /** Several labels: every label with its chance, likeliest first; `prediction` lists the ones given. */
   chances?: { label: string; chance: number; given: boolean }[];
   /** Several labels: the label the reasons are about. */
@@ -241,7 +244,7 @@ export function predictOne(engine: Engine, m: ModelFile, values: Record<string, 
     .filter((f, i) => (values[f.name] ?? '').trim() !== '' && Number.isNaN(enc.x[i]!) && !isMissing(values[f.name] ?? ''))
     .map((f) => f.name);
   if (s.task === 'regression') {
-    return { task: s.task, prediction: formatValue(raw[0]!), probability: null, reasons, unusable };
+    return { task: s.task, prediction: formatValue(raw[0]!), probability: null, reasons, unusable, ...(s.likely ? { likely: likelyAt(s.likely, raw[0]!) } : {}) };
   }
   if (s.task === 'multilabel') {
     const names = labelNames(s);
@@ -283,7 +286,11 @@ export function predictTable(engine: Engine, m: ModelFile, t: Table, opts: { rea
 
   let added: string[];
   const cells: string[][] = [];
-  if (s.task === 'regression') {
+  if (s.task === 'regression' && s.likely) {
+    // Next to the answer: the range it likely lies in.
+    added = ['prediction', LIKELY_FROM, LIKELY_TO];
+    for (let r = 0; r < enc.rows; r++) cells.push([formatValue(raw[r]!), ...likelyAt(s.likely, raw[r]!).map(formatValue)]);
+  } else if (s.task === 'regression') {
     added = ['prediction'];
     for (let r = 0; r < enc.rows; r++) cells.push([formatValue(raw[r]!)]);
   } else if (s.task === 'binary') {

@@ -54,6 +54,12 @@ export interface Schema {
   calibrations?: (Calibration | null)[];
   /** Columns the model was made to follow in one direction: 1 = a higher value never lowers the prediction (or the chance of the second answer), -1 = never raises it. */
   monotone?: Record<string, 1 | -1>;
+  /**
+   * A number (not a forecast) only: the likely range around each answer, answer ± max(plus, times × |answer|),
+   * never below `floor`. Measured on `rows` rows the model had not learned from, to hold `cover` of the
+   * true answers (see tuner/likely.ts). Files saved before it have none; older versions ignore it.
+   */
+  likely?: { cover: number; plus: number; times: number; rows: number; floor?: number };
 }
 /** One yes/no question of a several-labels task: 1 where the row has the label. */
 export interface LabelTarget { y: Float32Array; weights?: Float32Array }

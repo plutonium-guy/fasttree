@@ -81,6 +81,26 @@ describe.each(['xgboost', 'lightgbm'] as EngineName[])('predictTable regression/
     expect(res.csv.includes('\r')).toBe(false);
   });
 
+  it('regression with a likely range puts it next to the answer, in the file and for one row', async () => {
+    const m = await trainModel(name, 'regression');
+    m.schema.likely = { cover: 0.8, plus: 0.2, times: 0.1, rows: 60, floor: 0 };
+    const res = predictTable(engine, m, await parseCsv(NEW), { reasons: true });
+    const rows = parse(res.csv);
+    expect(rows[0]).toEqual(['a', 'b', 'city', 'note', 'prediction', 'likely from', 'likely to', 'why']);
+    expect(res.added).toEqual(['prediction', 'likely from', 'likely to', 'why']);
+    for (const r of rows.slice(1)) {
+      const [v, lo, hi] = [Number(r[4]), Number(r[5]), Number(r[6])];
+      const half = Math.max(0.2, 0.1 * Math.abs(v));
+      expect(lo).toBeCloseTo(Math.max(0, v - half), 6);
+      expect(hi).toBeCloseTo(v + half, 6);
+    }
+    const one = predictOne(engine, m, { a: '0.9', b: '0.8', city: 'Rome' });
+    expect(one.likely![0]).toBeLessThan(Number(one.prediction));
+    expect(one.likely![1]).toBeGreaterThan(Number(one.prediction));
+    delete m.schema.likely;
+    expect(predictOne(engine, m, { a: '0.9', b: '0.8', city: 'Rome' })).not.toHaveProperty('likely');
+  });
+
   it('binary appends label prediction and probability of classLabels[1]', async () => {
     const m = await trainModel(name, 'binary');
     expect(m.schema.classLabels).toEqual(['no', 'yes']);

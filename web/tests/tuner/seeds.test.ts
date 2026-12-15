@@ -4,6 +4,7 @@ import { subset, type Encoded, type Schema } from '../../src/data/encode';
 import { evaluate, finish, seedAverage, SEED_MAX_CELLS, type FinishContext } from '../../src/tuner/finish';
 import { refitModel } from '../../src/tuner/helper';
 import { correct, fitCalibration, type HoldoutCheck } from '../../src/tuner/metrics';
+import { likelyRange } from '../../src/tuner/likely';
 import { validTargets } from '../../src/tuner/trial';
 import type { EngineResult } from '../../src/tuner/tune';
 import type { Task } from '../../src/types';
@@ -119,5 +120,30 @@ describe('averaging more seeds of the best settings', () => {
     expect(avg!.result.scores).toMatchObject(scores);
     expect(avg!.result.check).toEqual(check);
     expect(avg!.result.scores.tuning).toBeLessThan(1);
+  });
+});
+
+describe('the likely range of each number', () => {
+  it('is measured on the rows set aside, with the answers of the model that is saved', async () => {
+    const s = await setup(noisy, 'regression', {}, 200);
+    const [avg] = await finish(s.fake, [s.r], s.c);
+    expect(avg!.seeds).toHaveLength(2);
+    expect(avg!.schema.likely).toEqual(likelyRange(s.testData.y, avg!.testPred!, 0));
+    expect(avg!.schema.likely!.rows).toBe(40);
+    const [one] = await finish(s.fake, [s.r], { ...s.c, seedBudgetMs: 0 });
+    expect(one!.schema.likely).toEqual(likelyRange(s.testData.y, s.rawTest, 0));
+  });
+  it('comes from the validation rows when none were set aside', async () => {
+    const s = await setup(noisy, 'regression', {}, 200);
+    const [one] = await finish(s.fake, [s.r], { ...s.c, all: s.dev, test: null, seedBudgetMs: 0 });
+    expect(one!.schema.likely!.rows).toBe(s.dev.rows);
+  });
+  it('is left out with too few rows set aside, for answers that are not numbers, and for a forecast', async () => {
+    const few = await setup(noisy, 'regression', {}, 80);
+    expect((await finish(few.fake, [few.r], { ...few.c, seedBudgetMs: 0 }))[0]!.schema).not.toHaveProperty('likely');
+    const yes = await setup(noisy, 'binary', {}, 200);
+    expect((await finish(yes.fake, [yes.r], { ...yes.c, seedBudgetMs: 0 }))[0]!.schema).not.toHaveProperty('likely');
+    const ahead = await setup(noisy, 'regression', { schema: { forecast: {} } as unknown as Schema }, 200);
+    expect((await finish(ahead.fake, [ahead.r], { ...ahead.c, seedBudgetMs: 0 }))[0]!.schema).not.toHaveProperty('likely');
   });
 });

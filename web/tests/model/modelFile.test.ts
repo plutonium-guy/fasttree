@@ -133,3 +133,31 @@ describe('modelFileName', () => {
     expect(modelFileName({ ...make(), schema: { ...schema, target: 'a b' } })).toBe('a_b-xgboost.fasttree.json');
   });
 });
+
+describe('likely range in the model file', () => {
+  const likely = { cover: 0.8, plus: 1200, times: 0.08, rows: 412, floor: 0 };
+  const number: Schema = { target: 'price', task: 'regression', classLabels: [], features: [{ name: 'age', kind: 'numeric' }], likely };
+  const file = () => buildModelFile(result, number, '2026-12-11T10:00:00.000Z');
+  it('round trips, and stays at the same format version', () => {
+    const m = parseModelFile(JSON.stringify(file()));
+    expect(m.schema.likely).toEqual(likely);
+    expect(m.formatVersion).toBe(1);
+    expect(m).toEqual(file());
+  });
+  it('a file without one still loads, with none', () => {
+    const o = JSON.parse(JSON.stringify(file()));
+    delete o.schema.likely;
+    expect(parseModelFile(JSON.stringify(o)).schema).not.toHaveProperty('likely');
+  });
+  it('drops a broken one or one on a model that does not give a number, rather than refuse the file', () => {
+    const o = JSON.parse(JSON.stringify(file()));
+    o.schema.likely = { cover: 2, plus: 'x' };
+    expect(parseModelFile(JSON.stringify(o)).schema).not.toHaveProperty('likely');
+    const c = JSON.parse(JSON.stringify(make()));
+    c.schema.likely = likely;
+    expect(parseModelFile(JSON.stringify(c)).schema).not.toHaveProperty('likely');
+  });
+  it('is described in the note of the raw model download', () => {
+    expect(rawModelDownload(file()).note).toMatch(/likely range.*max\(1200, 0\.08 \* \|v\|\), never below 0.*412 rows/);
+  });
+});
