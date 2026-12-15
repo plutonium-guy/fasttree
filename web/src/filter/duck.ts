@@ -22,6 +22,8 @@ export interface FilterSession {
   count(where: string): Promise<number>;
   /** The kept rows as a CSV file's bytes, with the column names as the first line. */
   export(where: string): Promise<Uint8Array>;
+  /** Where each kept row was among the file's data rows, from 0, in the order `export` writes them. */
+  rows(where: string): Promise<Int32Array>;
 }
 
 export interface ColumnValues {
@@ -182,6 +184,14 @@ async function open(file: File, columns: FilterColumn[]): Promise<FilterSession>
         all.set(header, 0);
         all.set(body, header.length);
         return all;
+      } catch (e) {
+        throw new FilterError(message(e));
+      }
+    },
+    async rows(where) {
+      try {
+        const kept = (await conn.query(`SELECT "__row"::INTEGER AS r FROM typed WHERE (${where}) ORDER BY "__row"`)).toArray() as { r: unknown }[];
+        return Int32Array.from(kept, (x) => Number(x.r));
       } catch (e) {
         throw new FilterError(message(e));
       }

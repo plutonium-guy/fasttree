@@ -15,6 +15,11 @@ export interface Table {
   derived?: Record<string, string>;
   /** Columns worked out from others by the person's choice (see data/recipe.ts). */
   made?: Made[];
+  /**
+   * Where rows were left out (a filter, copies, far-off values): each row's place among the data
+   * rows of the file the person chose, from 0. Absent: every row is still at its own place.
+   */
+  fileRow?: Int32Array;
 }
 
 export class CsvError extends Error {
