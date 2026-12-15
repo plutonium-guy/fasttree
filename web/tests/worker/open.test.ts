@@ -105,8 +105,8 @@ describe('an opened-up training', () => {
     const one = await ask(h, { type: 'predictOne', modelIndex: 0, values: { a: '8', b: '2', city: 'Rome', note: 'three words here' }, id: 1 }, 'predictedOne');
     expect(one.answer.reasons.find((r) => r.name === 'a / b')!.value).toBe('4');
     const file = await ask(h, { type: 'predict', modelIndex: 0, file: csv('a,b,city,note\n8,2,Rome,three words here\n') }, 'predicted');
-    expect(file.result.csv.split('\n')[0]).toBe('a,b,city,note,prediction');
-    expect(Number(file.result.csv.trim().split('\n')[1]!.split(',').at(-1))).toBeCloseTo(Number(one.answer.prediction), 4);
+    expect(file.result.csv.split('\n')[0]).toBe('a,b,city,note,prediction,likely from,likely to');
+    expect(Number(file.result.csv.trim().split('\n')[1]!.split(',').at(-3))).toBeCloseTo(Number(one.answer.prediction), 4);
     // Moving a column the model only sees through another still moves the answer.
     const curve = (await ask(h, { type: 'whatIf', modelIndex: 0, values: { a: '8', b: '2', city: 'Rome', note: 'x' }, column: 'a', id: 2 }, 'whatIfDone')).curve!;
     expect(curve.lines[0]!.values.at(-1)!).toBeGreaterThan(curve.lines[0]!.values[0]! + 3);
