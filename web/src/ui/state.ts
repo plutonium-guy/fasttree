@@ -1362,7 +1362,7 @@ export function tooGoodFinding(s: AppState): TooGoodFinding | null {
   const r = s.results[0];
   if (!r || r.check?.kind === 'backtest' || !s.csv) return null;
   const columns = s.csv.columns.map((c) => ({ name: c.name, distinct: c.distinct, numeric: featureKind(s, c) === 'numeric' }));
-  return tooGoodCheck({ scores: r.scores, importance: r.importance, rows: s.csv.rows, columns });
+  return tooGoodCheck({ scores: r.scores, importance: r.importance, rows: s.csv.rows, columns, flagged: s.warnings.filter((w) => w.kind === 'leak' && w.column).map((w) => w.column!) });
 }
 
 /** What a closed box is remembered by: the result and the column. */

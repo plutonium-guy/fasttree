@@ -4,8 +4,12 @@
 
 /** The score counts as near-perfect from here: AUC, R squared, or accuracy when there is no AUC. */
 export const NEAR_PERFECT = 0.99;
-/** With a near-perfect score, one column carrying this share of the model's weight (gain) is a likely give-away. Iris-like data spreads its weight over its petal columns and stays below. */
-export const DOMINANT_SHARE = 0.7;
+/**
+ * With a near-perfect score, one column carrying this share of the model's weight (gain) is a likely give-away.
+ * Iris-like data spreads its weight over its petal columns (the top one near half) and stays below. A copy of the
+ * answer with a little noise can land near 0.7, because the trees split some of its work with the honest columns.
+ */
+export const DOMINANT_SHARE = 0.6;
 /** A top column that is almost all different values per row (an ID) is flagged even when the score is not perfect, if it holds at least this share of the weight. */
 export const ID_MIN_SHARE = 0.3;
 /** A column counts as an ID when at least this share of its rows have a value of their own. */
@@ -22,6 +26,8 @@ export interface TooGoodInput {
   rows: number;
   /** What is known of the columns the model used: how many different values each has, and whether it was read as a number. */
   columns: { name: string; distinct: number; numeric: boolean }[];
+  /** Columns the check before training already said give the answer away. */
+  flagged?: string[];
 }
 
 export interface TooGoodFinding {
@@ -51,6 +57,7 @@ export function tooGoodCheck(i: TooGoodInput): TooGoodFinding | null {
   const share = top.gain / total;
   const info = i.columns.find((c) => c.name === top.name);
   if (info && share >= ID_MIN_SHARE && looksLikeId(info, i.rows)) return { column: top.name, why: 'id', share };
-  if (nearPerfect(i.scores) && share >= DOMINANT_SHARE) return { column: top.name, why: 'leak', share };
+  // A column flagged before training that the model then leans on most is the same give-away, seen twice.
+  if (nearPerfect(i.scores) && (share >= DOMINANT_SHARE || (i.flagged ?? []).includes(top.name))) return { column: top.name, why: 'leak', share };
   return null;
 }

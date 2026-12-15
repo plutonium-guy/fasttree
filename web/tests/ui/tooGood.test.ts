@@ -67,4 +67,11 @@ describe('tooGoodCheck', () => {
     expect(tooGoodCheck(base({ scores: { r2: 1 }, importance: [{ name: 'a', gain: 10 }] }))).toBeNull();
     expect(tooGoodCheck(base({ scores: { r2: 1 }, importance: [{ name: 'a', gain: 0 }, { name: 'b', gain: 0 }] }))).toBeNull();
   });
+
+  it('trusts the check before training for the column the model leans on most', () => {
+    const imp = [{ name: 'paid', gain: 52 }, { name: 'size', gain: 48 }];
+    expect(tooGoodCheck(base({ scores: { r2: 0.999 }, importance: imp }))).toBeNull();
+    expect(tooGoodCheck(base({ scores: { r2: 0.999 }, importance: imp, flagged: ['paid'] }))?.column).toBe('paid');
+    expect(tooGoodCheck(base({ scores: { r2: 0.9 }, importance: imp, flagged: ['paid'] }))).toBeNull();
+  });
 });
