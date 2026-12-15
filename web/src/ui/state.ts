@@ -1232,6 +1232,14 @@ export function plainNumber(v: number): string {
   return v.toLocaleString('en-US', { maximumSignificantDigits: 3 });
 }
 
+/** Numbers read together, such as an answer and its likely range: as plain as `plainNumber`, with more digits only where two would otherwise look the same. */
+export function plainNumbers(values: number[]): string[] {
+  const want = new Set(values).size;
+  let out = values.map(plainNumber);
+  for (let d = 4; d <= 9 && new Set(out).size < want; d++) out = values.map((v) => (Number.isFinite(v) ? v.toLocaleString('en-US', { maximumSignificantDigits: d }) : '–'));
+  return out;
+}
+
 /** How long is left, in words a person would use. */
 export function timeLeft(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));

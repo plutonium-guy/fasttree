@@ -14,6 +14,7 @@ import { downloadBytes, downloadText } from './download';
 import type { Schema } from '../data/encode';
 import { labelNames } from '../model/labels';
 import type { PredictionResult } from '../model/predict';
+import { LIKELY_FROM, LIKELY_TO } from '../tuner/likely';
 import { tableAt } from '../tuner/metrics';
 import { CheckChart } from './CheckChart';
 import { IN_FILE, WhereContext } from './where';
@@ -273,6 +274,12 @@ export function PredictStep({ state, dispatch }: { state: AppState; dispatch: Di
                   Predicted {p.rows.toLocaleString('en-US')} {p.rows === 1 ? 'row' : 'rows'}.
                 </p>
                 <Answers p={p} from={state.predictedFrom} />
+                {p.added?.includes(LIKELY_FROM) && (
+                  <p class="hint" data-testid="likely-hint">
+                    “{LIKELY_FROM}” and “{LIKELY_TO}” give the range each answer likely lies in: on rows the model had not
+                    learned from, {Math.round((schema?.likely?.cover ?? 0.8) * 10)} in 10 true answers landed inside it.
+                  </p>
+                )}
               </>
             )}
             {p.probabilityOf !== null && (

@@ -86,6 +86,6 @@ test('filtering keeps the matching rows, survives a change of mind, and the kept
   await waitForResults(page);
 
   const out = parseCsv(await predict(page, housingNew(), 50));
-  expect(out.header.at(-1)).toBe('prediction');
+  expect(out.header.slice(-3)).toEqual(['prediction', 'likely from', 'likely to']);
   expect(out.rows).toHaveLength(50);
 });

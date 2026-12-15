@@ -55,11 +55,14 @@ test('a trained model shows how close it gets, answers a row typed by hand, and 
   await expect(byId(page, 'check-chart').locator('circle').first()).toBeVisible();
   expect(await byId(page, 'check-chart').locator('circle').count()).toBeGreaterThan(50);
   await expect(byId(page, 'miss-chart').locator('rect').first()).toBeVisible();
+  // How sure the range given with each number is.
+  await expect(byId(page, 'likely-range')).toContainText('8 in 10 true answers landed inside the range shown');
 
   await openTab(page, 'predict');
   // One row by hand: an answer at once, and it moves when a value changes.
   const answer = byId(page, 'one-answer');
   await expect(answer).toContainText('“price” would be about');
+  await expect(byId(page, 'one-likely')).toHaveText(/\(likely -?[\d,.]+ – -?[\d,.]+\)/);
   const before = await answer.innerText();
   await expect(byId(page, 'one-reasons').locator('li').first()).toContainText(/moved it (up|down) by/);
   await byId(page, 'one-field-size_m2').fill('400');
@@ -74,8 +77,11 @@ test('a trained model shows how close it gets, answers a row typed by hand, and 
   );
   await expect(page.getByText('Predicted 2 rows.')).toBeVisible({ timeout: 30_000 });
   const predicted = parseCsv((await download(page, byId(page, 'download-predictions'))).text);
-  expect(predicted.header).toEqual(['size_m2', 'rooms', 'city', 'age_years', 'garden', 'prediction', 'why']);
-  expect(predicted.rows[0]![6]).toMatch(/\w+ [+-]\d/);
+  expect(predicted.header).toEqual(['size_m2', 'rooms', 'city', 'age_years', 'garden', 'prediction', 'likely from', 'likely to', 'why']);
+  for (const r of predicted.rows) expect(Number(r[6])).toBeLessThan(Number(r[5]));
+  for (const r of predicted.rows) expect(Number(r[7])).toBeGreaterThan(Number(r[5]));
+  expect(predicted.rows[0]![8]).toMatch(/\w+ [+-]\d/);
+  await expect(byId(page, 'likely-hint')).toBeVisible();
 
   // Reloading the page keeps the data and the model.
   const quality = await byId(page, 'quality').innerText();

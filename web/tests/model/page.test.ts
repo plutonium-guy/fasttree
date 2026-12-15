@@ -6,6 +6,7 @@ import { buildModelFile, type ModelFile } from '../../src/model/modelFile';
 import { openModel } from '../../src/model/open';
 import { encodeOne } from '../../src/model/predict';
 import { modelPage, pageModel, pageProblem, runtimeSource } from '../../src/model/page';
+import { likelyAt } from '../../src/tuner/likely';
 import { correct } from '../../src/tuner/metrics';
 import { DEFAULTS, engineParams } from '../../src/tuner/spaces';
 import type { EngineName, Task } from '../../src/types';
@@ -42,7 +43,7 @@ async function train(name: EngineName, task: Task, blendWith?: EngineName): Prom
 }
 
 const load = new Function(`${runtimeSource}; return { answerRow, rawAnswers, encodeRow };`)() as {
-  answerRow(m: unknown, v: Record<string, string>): { prediction: string };
+  answerRow(m: unknown, v: Record<string, string>): { prediction: string; likely?: [number, number] | null };
   rawAnswers(m: unknown, x: Float32Array): number[];
 };
 
@@ -76,6 +77,20 @@ describe('model page', () => {
     } finally {
       model.free();
     }
+  });
+
+  it('gives the likely range of a number as the page does', async () => {
+    const m = await train('xgboost', 'regression');
+    m.schema.likely = { cover: 0.8, plus: 0.3, times: 0.1, rows: 60, floor: 0 };
+    const pm = pageModel(m);
+    for (const row of ROWS) {
+      const a = load.answerRow(pm, row);
+      expect(a.likely).toEqual(likelyAt(m.schema.likely, Number(a.prediction)).map((v) => expect.closeTo(v, 6)));
+    }
+    expect(modelPage(m)).toContain('8 in 10 true answers');
+    delete m.schema.likely;
+    expect(load.answerRow(pageModel(m), ROWS[0]!).likely).toBeNull();
+    expect(modelPage(m)).not.toContain('true answers landed');
   });
 
   it('writes one page with no outside links, and refuses what it cannot do', async () => {

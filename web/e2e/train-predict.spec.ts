@@ -136,7 +136,7 @@ test('predicts on a CSV with reordered columns and an extra column', async () =>
 
   const input = parseCsv(file.buffer.toString('utf8'));
   const out = parseCsv(text);
-  expect(out.header).toEqual([...input.header, 'prediction']);
+  expect(out.header).toEqual([...input.header, 'prediction', 'likely from', 'likely to']);
   expect(out.rows).toHaveLength(50);
   out.rows.forEach((r, i) => {
     expect(r.slice(0, input.header.length)).toEqual(input.rows[i]);
@@ -155,6 +155,7 @@ test('downloads the same predictions as an Excel file', async () => {
   const files = unzipSync(bytes);
   const sheet = strFromU8(files['xl/worksheets/sheet1.xml']!);
   expect(sheet).toContain('<t>prediction</t>');
+  expect(sheet).toContain('<t>likely from</t>');
   // One row of cells for the header and one for each of the 50 predicted rows.
   expect(sheet.match(/<row /g)).toHaveLength(51);
 });

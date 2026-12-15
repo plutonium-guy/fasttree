@@ -204,6 +204,15 @@ class Model:
         labels = s["classLabels"]
         if s["task"] == "regression":
             out["prediction"] = raw[:, 0]
+            likely = s.get("likely")
+            if likely:
+                # The range that held the share "cover" of true answers on rows the model had not learned from.
+                half = np.maximum(likely["plus"], likely["times"] * np.abs(raw[:, 0]))
+                low, high = raw[:, 0] - half, raw[:, 0] + half
+                if likely.get("floor") is not None:
+                    low, high = np.maximum(likely["floor"], low), np.maximum(likely["floor"], high)
+                out["likely from"] = low
+                out["likely to"] = high
         elif s["task"] == "binary":
             out["prediction"] = [labels[1] if p >= s.get("threshold", 0.5) else labels[0] for p in raw[:, 0]]
             out[f"chance of {labels[1]}"] = raw[:, 0]
