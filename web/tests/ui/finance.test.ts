@@ -5,7 +5,7 @@ import type { ColumnInfo, TaskDetection } from '../../src/data/detect';
 import type { ModelFile } from '../../src/model/modelFile';
 import { buildReport } from '../../src/ui/report';
 import { MAX_TILES, tilesOf } from '../../src/ui/tiles';
-import { canRule, checkedOnSentence, initialState, leaderboard, reduce, resultLabel, rulesChosen, sessionToSave, tooGood, type AppState, type UiEvent } from '../../src/ui/state';
+import { canRule, checkedOnSentence, initialState, leaderboard, reduce, resultLabel, rulesChosen, sessionToSave, suspectKey, tooGood, tooGoodFinding, type AppState, type UiEvent } from '../../src/ui/state';
 import type { Request, Response, TrainedResult } from '../../src/worker/protocol';
 
 const col = (name: string, kind: ColumnInfo['kind']): ColumnInfo => ({ name, kind, reason: '', distinct: 3, missing: 0, canBeNumber: kind === 'numeric' });
@@ -113,6 +113,13 @@ describe('after training', () => {
     expect(tooGood(done(leak))).toBe('days overdue');
     // Perfect but spread over several columns: an easy problem, not a leak.
     expect(tooGood(done({ ...leak, importance: [{ name: 'a', gain: 50 }, { name: 'b', gain: 50 }] }))).toBeNull();
+    // Closing the box is remembered for this result; training again without the column starts a run.
+    let s = done(leak);
+    expect(s.suspectDismissed).toBeNull();
+    s = run(s, { type: 'suspectDismissed' });
+    expect(s.suspectDismissed).toBe(suspectKey(s, tooGoodFinding(s)!));
+    s = run(done(leak), { type: 'featureToggled', name: 'days overdue', checked: false }, { type: 'trainPressed' });
+    expect(sent(s, 'train')[0]).toBeDefined();
   });
 
   it('compares groups once at a time, keeps only the latest answer, and forgets it when the cut-off moves', () => {

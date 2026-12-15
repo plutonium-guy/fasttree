@@ -16,7 +16,7 @@ import { buildReport } from './report';
 import { RunTable } from './Runs';
 import { tilesOf } from './tiles';
 import { TreeView } from './TreeView';
-import { checkedOnSentence, formatNumber, knownEngineLabel, leaderboard, plainNumber, qualitySentence, resultLabel, resultsAreStale, tooGood, topImportance, type AppState, type Tab } from './state';
+import { checkedOnSentence, formatNumber, knownEngineLabel, leaderboard, plainNumber, qualitySentence, resultLabel, resultsAreStale, suspectKey, tooGoodFinding, topImportance, type AppState, type Tab } from './state';
 
 const TABS: { tab: Tab; label: string }[] = [
   { tab: 'summary', label: 'Summary' },
@@ -115,6 +115,40 @@ function LevelMeter({ level }: { level: Level }) {
   );
 }
 
+/** After training: the result looks too good, and rests on one column that may only be known after the answer. */
+function TooGoodBox({ state, dispatch }: { state: AppState; dispatch: Dispatch }) {
+  const f = tooGoodFinding(state);
+  if (!f || state.suspectDismissed === suspectKey(state, f)) return null;
+  const target = state.models[0]?.schema.target ?? 'the answer';
+  const share = Math.round(f.share * 100);
+  return (
+    <div class="warning too-good" role="alert" data-testid="too-good">
+      <p>
+        <strong>This looks too good to be true.</strong>{' '}
+        {f.why === 'id'
+          ? <>“{f.column}” looks like an ID: almost every row has a value of its own, and the model leans on it ({share}% of its weight). An ID will not help with new rows. </>
+          : <>“{f.column}” decides almost every answer ({share}% of the model’s weight). </>}
+        If “{f.column}” is only known after “{target}” is, the model will fail on new rows.
+      </p>
+      <div class="actions">
+        <button
+          type="button"
+          data-testid="too-good-retrain"
+          onClick={() => {
+            dispatch({ type: 'featureToggled', name: f.column, checked: false });
+            dispatch({ type: 'trainPressed' });
+          }}
+        >
+          Train again without “{f.column}”
+        </button>
+        <button type="button" class="link-button" data-testid="too-good-dismiss" onClick={() => dispatch({ type: 'suspectDismissed' })}>
+          Dismiss
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** The finished model: the verdict first, then what it can do, and everything behind it. */
 export function Results({ state, dispatch, onRevise }: { state: AppState; dispatch: Dispatch; onRevise: () => void }) {
   const rows = leaderboard(state);
@@ -189,6 +223,7 @@ export function Results({ state, dispatch, onRevise }: { state: AppState; dispat
           </details>
         </div>
       </header>
+      <TooGoodBox state={state} dispatch={dispatch} />
       <Tabs
         tab={state.tab}
         dispatch={dispatch}
@@ -210,7 +245,6 @@ function Summary({ state, dispatch, quality }: { state: AppState; dispatch: Disp
   // A mix counts the attempts of both libraries already.
   const attempts = state.results.filter((r) => !r.blend).reduce((n, r) => n + r.trials, 0);
   const checked = checkedOnSentence(state);
-  const suspect = tooGood(state);
   const rules = Object.entries(bestModel?.schema.monotone ?? {});
   const tiles = tilesOf(state);
   return (
@@ -225,12 +259,6 @@ function Summary({ state, dispatch, quality }: { state: AppState; dispatch: Disp
         {resultLabel(best)}.
         {checked && <> <span data-testid="checked-on">{checked}</span></>}
       </p>
-      {suspect && (
-        <p class="warning" data-testid="too-good">
-          This is almost too good, and nearly all of it comes from “{suspect}”. If that column is only filled in once
-          “{bestModel?.schema.target}” is known, the model will fail on new rows: leave it out and train again.
-        </p>
-      )}
       {tiles.length > 0 && (
         <dl class="tiles" data-testid="tiles">
           {tiles.map((t) => (

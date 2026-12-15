@@ -1,5 +1,6 @@
 // The page's state and the pure reducer that drives it. Requests for the worker are not sent
 // from here: each transition lists them in `outbox`, and App sends them.
+import { tooGoodCheck, type TooGoodFinding } from './tooGood';
 import type { ColumnSummary } from '../data/describe';
 import type { ColumnInfo, TaskDetection } from '../data/detect';
 import type { Schema } from '../data/encode';
@@ -84,7 +85,9 @@ export type UiEvent =
   | { type: 'sessionRestored'; saved: SavedSession }
   /** Forget the data and the models, here and in the browser's storage. */
   | { type: 'startOver' }
-  | { type: 'dismissError' };
+  | { type: 'dismissError' }
+  /** Close the "too good to be true" box for the result on show. */
+  | { type: 'suspectDismissed' };
 
 export type FeatureKind = FeatureChoice['kind'];
 export type Tab = 'summary' | 'predict' | 'details';
@@ -283,6 +286,8 @@ export interface AppState {
   /** Trainings of this file, latest last, and the one on screen. */
   runs: Run[];
   run: number | null;
+  /** Which result's "too good to be true" box was closed (its run and column), so it stays closed. */
+  suspectDismissed: string | null;
   /** The training whose set-aside rows the worker still holds. */
   groupsRun: number | null;
   attempts: Attempt[];
@@ -349,6 +354,7 @@ export const initialState: AppState = {
   cleared: null,
   runs: [],
   run: null,
+  suspectDismissed: null,
   groupsRun: null,
   attempts: [],
   tab: 'summary',
@@ -1108,6 +1114,10 @@ function onUi(state: AppState, e: UiEvent): AppState {
     case 'startOver':
       if (s.busy !== null || s.training !== null) return s;
       return { ...initialState, effort: s.effort, versions: s.versions, loadedModel: s.loadedModel, useLoaded: s.loadedModel !== null, cleared: sessionToSave(s), outbox: [{ type: 'restoreModels', models: [] }] };
+    case 'suspectDismissed': {
+      const f = tooGoodFinding(s);
+      return f ? { ...s, suspectDismissed: suspectKey(s, f) } : s;
+    }
     case 'dismissError':
       return { ...s, error: null };
   }
@@ -1333,17 +1343,20 @@ export function checkedOnSentence(s: AppState): string | null {
 }
 
 /**
- * A result that looks too good: nearly perfect, and resting almost entirely on one column. That
- * is usually a column filled in from the answer. Returns the column, or null.
+ * A result that looks too good to be true (see `tooGoodCheck`): the column it leans on, why, or null.
+ * Not for forecasts, which only see earlier values.
  */
-export function tooGood(s: AppState): string | null {
+export function tooGoodFinding(s: AppState): TooGoodFinding | null {
   const r = s.results[0];
-  if (!r || r.check?.kind === 'backtest') return null;
-  const perfect = (r.scores.auc !== undefined && r.scores.auc >= 0.995) || (r.scores.r2 !== undefined && r.scores.r2 >= 0.995)
-    || (r.scores.auc === undefined && r.scores.accuracy !== undefined && r.scores.accuracy >= 0.995);
-  if (!perfect) return null;
-  let total = 0;
-  for (const f of r.importance) total += f.gain;
-  const top = [...r.importance].sort((a, b) => b.gain - a.gain)[0];
-  return top && total > 0 && top.gain / total >= 0.8 ? top.name : null;
+  if (!r || r.check?.kind === 'backtest' || !s.csv) return null;
+  const columns = s.csv.columns.map((c) => ({ name: c.name, distinct: c.distinct, numeric: featureKind(s, c) === 'numeric' }));
+  return tooGoodCheck({ scores: r.scores, importance: r.importance, rows: s.csv.rows, columns });
+}
+
+/** What a closed box is remembered by: the result and the column. */
+export const suspectKey = (s: AppState, f: TooGoodFinding): string => `${s.run ?? 'x'}|${f.column}`;
+
+/** The column the result leans on too much, or null. */
+export function tooGood(s: AppState): string | null {
+  return tooGoodFinding(s)?.column ?? null;
 }

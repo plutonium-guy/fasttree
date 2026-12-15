@@ -1598,3 +1598,7 @@ fieldset.known legend { font-weight: 400; margin-bottom: 4px; }
 /* Room for what is said about a chosen column, so the controls below do not jump when the answer arrives. */
 .detect-live { min-height: 3.6rem; }
 .train-hint { min-height: 3em; }
+
+/* The "too good to be true" box on the results: words, then its two buttons. */
+.too-good p { margin: 0 0 8px; }
+.too-good .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
