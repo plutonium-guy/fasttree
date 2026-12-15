@@ -85,6 +85,17 @@ test('filtering keeps the matching rows, survives a change of mind, and the kept
   await byId(page, 'train-button').click();
   await waitForResults(page);
 
+  // The rows it got most wrong are named by their row in the whole file, not in the filtered copy.
+  const worst = byId(page, 'surprises-table').locator('tbody tr');
+  await expect(worst.first()).toBeVisible();
+  const price = data.header.indexOf('price');
+  for (const tr of await worst.all()) {
+    const row = Number(await tr.locator('th').innerText());
+    const inFile = data.rows[row - 2]!;
+    expect(Number(inFile[size])).toBeGreaterThan(100);
+    await expect(tr.locator('td').first()).toHaveText(inFile[price]!);
+  }
+
   const out = parseCsv(await predict(page, housingNew(), 50));
   expect(out.header.slice(-3)).toEqual(['prediction', 'likely from', 'likely to']);
   expect(out.rows).toHaveLength(50);

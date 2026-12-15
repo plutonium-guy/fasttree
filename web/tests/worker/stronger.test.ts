@@ -89,6 +89,50 @@ describe('the latest rows set aside', () => {
   }, 60_000);
 });
 
+describe('rows it got most wrong', () => {
+  it('lists the planted typing mistakes first, by their row in the whole file', async () => {
+    const rnd = lcg(7);
+    const lines = ['size,rooms,city,price'];
+    for (let i = 0; i < 1200; i++) {
+      const size = 40 + rnd() * 160;
+      const rooms = 1 + Math.floor(rnd() * 5);
+      // One row in 25: the price typed with two zeros too many.
+      const price = (size * 3 + rooms * 20) * (i % 25 === 0 ? 100 : 1);
+      lines.push(`${size.toFixed(1)},${rooms},${['oslo', 'bergen'][i % 2]},${price.toFixed(0)}`);
+    }
+    // The file has a blank line after every 100th row, which the reader skips.
+    const fileLines: string[] = [];
+    const dataAt = new Map<number, number>(); // line number in the file (from 1) -> data row
+    lines.forEach((l, i) => {
+      fileLines.push(l);
+      if (i > 0) dataAt.set(fileLines.length, i - 1);
+      if (i > 0 && i % 100 === 0) fileLines.push('');
+    });
+    // A filtered copy: every other row of the file, with where each one was among the rows read.
+    const kept = Array.from({ length: 1200 }, (_, i) => i).filter((i) => i % 2 === 0);
+    const filtered = [lines[0]!, ...kept.map((i) => lines[i + 1]!)].join('\n');
+    const h = make();
+    await send(h, { type: 'loadCsv', file: file(fileLines.join('\n')) }, 'csvLoaded');
+    await send(h, { type: 'loadCsv', file: file(filtered), fileRows: Int32Array.from(kept) }, 'csvLoaded');
+    const trained = await send(h, { type: 'train', target: 'price', task: 'regression', features: [{ name: 'size', kind: 'numeric' }, { name: 'rooms', kind: 'numeric' }], effort: 'quick' }, 'trained');
+    const s = trained.results[0]!.surprises!;
+    expect(s.rows.length).toBe(10);
+    expect([...s.columns].sort()).toEqual(['rooms', 'size']);
+    // Row n of a spreadsheet is line n of the file, the column names being line 1.
+    for (const r of s.rows) {
+      const cells = fileLines[r.row - 1]!.split(',');
+      expect(cells[3]).toBe(r.actual);
+      expect(r.cells).toEqual(s.columns.map((c) => cells[['size', 'rooms', 'city', 'price'].indexOf(c)]));
+    }
+    // The planted mistakes in the rows set aside come first.
+    const planted = s.rows.filter((r) => dataAt.get(r.row)! % 25 === 0);
+    expect(s.rows.some((r) => r.row > 102)).toBe(true);
+    expect(planted.length).toBeGreaterThan(0);
+    expect(s.rows.slice(0, planted.length)).toEqual(planted);
+    expect(trained.results.slice(1).every((x) => x.surprises === undefined)).toBe(true);
+  }, 120_000);
+});
+
 describe('a predicted file that also holds the answers', () => {
   it('scores a loaded model on it and compares its groups', async () => {
     const h = make();

@@ -15,6 +15,7 @@ import type { ScoreRange } from '../tuner/range';
 import type { ModelFile } from '../model/modelFile';
 import type { OneAnswer, PredictionResult, WhatIf } from '../model/predict';
 import type { HoldoutCheck, Scores } from '../tuner/metrics';
+import type { Surprises } from '../tuner/surprises';
 import type { Params } from '../tuner/spaces';
 import type { Effort, HandSettings, TuneProgress } from '../tuner/tune';
 import type { EngineName, Task } from '../types';
@@ -25,7 +26,9 @@ export type Request =
   /** `hints` forces how the named columns are read: used for a filtered copy of a file already on screen. */
   | { type: 'loadCsv'; file: File; hints?: Partial<Reading>;
       /** Rows to leave out and columns to make once the file is read. */
-      recipe?: Recipe }
+      recipe?: Recipe;
+      /** A filtered copy: each of its rows' place among the rows of the whole file as last read (blank lines skipped), from 0. */
+      fileRows?: Int32Array }
   | { type: 'detectTask'; target: string }
   /** Numbers for the pictures of one column, and of how it goes with `target`. `id` comes back with them. */
   | { type: 'describe'; column: string; target: string | null; task: Task | null; id: number }
@@ -85,6 +88,8 @@ export interface TrainedResult {
   range?: ScoreRange;
   /** The best model only: a few of the rows set aside, with what it answered and why. */
   examples?: Example[];
+  /** The best model only: the rows set aside it got most wrong. Absent in older results, forecasts and several labels. */
+  surprises?: Surprises;
   /** A mix: this share (`weight`) of `engine`'s answers, the rest from the library named here. */
   blend?: { engine: EngineName; version: string; weight: number; weights?: number[] };
 }

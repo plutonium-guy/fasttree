@@ -2,7 +2,9 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { unzipSync, strFromU8 } from 'fflate';
 import { installDomParser } from './domShim';
 import { isStoredAsNumber, safeSheetName, writeXlsx } from '../../src/import/xlsxWrite';
-import { readXlsx } from '../../src/import/xlsx';
+import { readXlsx, sheetCsv } from '../../src/import/xlsx';
+import Papa from 'papaparse';
+import { fileRowOf, parseCsv } from '../../src/data/csv';
 
 beforeAll(installDomParser);
 
@@ -58,4 +60,19 @@ describe('writeXlsx', () => {
     expect(bytes[0]).toBe(0x50);
     expect(bytes[1]).toBe(0x4b);
   }, 120_000);
+});
+
+describe('empty rows of a sheet', () => {
+  it('are dropped, but every kept row keeps its number in the sheet through to the reader', async () => {
+    const at: number[] = [];
+    const rows = readXlsx(await writeXlsx([['a', 'b'], ['1', 'x'], ['', ''], ['', ''], ['2', 'y'], ['', ''], ['3', 'z']]), at);
+    expect(rows).toEqual([['a', 'b'], ['1', 'x'], ['2', 'y'], ['3', 'z']]);
+    expect(at).toEqual([1, 2, 5, 7]);
+    const t = await parseCsv(sheetCsv(rows, at, (r) => Papa.unparse(r, { newline: '\n' })));
+    expect(t.columns).toEqual([['1', '2', '3'], ['x', 'y', 'z']]);
+    expect([0, 1, 2].map((r) => fileRowOf(t, r))).toEqual([2, 5, 7]);
+  });
+  it('writes the plain CSV when no row was empty', () => {
+    expect(sheetCsv([['a', 'b'], ['1', 'x']], [1, 2], (r) => r.map((x) => x.join(',')).join('\n'))).toBe('a,b\n1,x');
+  });
 });

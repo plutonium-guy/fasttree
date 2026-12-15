@@ -619,6 +619,15 @@ describe('row filter', () => {
     expect(rowsLabel(s)).toBe('600 rows');
   });
 
+  it('tells the worker where the kept rows were in the whole file, also when the data is read again', () => {
+    const rows = Int32Array.from([0, 2, 5]);
+    const reading = run(ready(), { type: 'filterApplied', file: filtered, filter: { ...filter, rows } });
+    expect(reading.outbox).toEqual([{ type: 'loadCsv', file: filtered, hints: { decimalComma: [], dates: {} }, fileRows: rows }]);
+    const after = run(reading, loadedAgain(3));
+    const again = run(after, { type: 'recipeChanged', recipe: { ...after.recipe, dedupe: true } });
+    expect(again.outbox[0]).toMatchObject({ type: 'loadCsv', file: filtered, fileRows: rows });
+  });
+
   it('reads the kept rows while the data on screen stays, then shows the filter', () => {
     const before = run(ready(), { type: 'featureToggled', name: 'id', checked: true }, { type: 'kindChosen', name: 'size', kind: 'categorical' });
     const reading = run(before, { type: 'filterApplied', file: filtered, filter });

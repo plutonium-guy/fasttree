@@ -1197,6 +1197,9 @@ progress {
 @media (max-width: 520px) { .fold .money-fields .field-row { grid-template-columns: 1fr; } }
 /* A first column of plain values sits under its heading like the others sit under theirs. */
 .check-table td:first-child { text-align: left; }
+.surprises-wrap { overflow-x: auto; }
+.surprises .check-table th, .surprises .check-table td { text-align: left; white-space: nowrap; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; }
+.surprises-sure { color: var(--muted); }
 .file-check { margin: 12px 0; }
 
 fieldset.known { border: 0; padding: 0; margin: 8px 0 0; }

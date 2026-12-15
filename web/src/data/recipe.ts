@@ -83,6 +83,8 @@ function keepRows(t: Table, keep: number[]): void {
   const of = (col: string[]): string[] => keep.map((r) => col[r] ?? '');
   t.columns = t.columns.map(of);
   if (t.raw) t.raw = Object.fromEntries(Object.entries(t.raw).map(([k, col]) => [k, of(col)]));
+  const at = t.fileRow;
+  t.fileRow = Uint32Array.from(keep, (r) => at?.[r] ?? r + 2);
   t.rows = keep.length;
 }
 

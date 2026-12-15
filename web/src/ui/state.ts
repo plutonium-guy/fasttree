@@ -160,6 +160,8 @@ export interface AppliedFilter {
   summary: string;
   /** Rows in the file before filtering. */
   total: number;
+  /** Where each kept row was among the file's data rows, from 0. Absent in older sessions. */
+  rows?: Int32Array;
 }
 
 /** Choices to put back once a filtered file has been read. */
@@ -835,7 +837,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         notice: null,
         error: null,
         // Read the kept rows the way the whole file was read, even where fewer rows leave it unclear.
-        outbox: [{ type: 'loadCsv', file: e.file, hints: s.csv.reading, ...recipeOf(s.recipe) }],
+        outbox: [{ type: 'loadCsv', file: e.file, hints: s.csv.reading, ...recipeOf(s.recipe), ...fileRowsOf(e.filter) }],
       };
     case 'fixPressed':
       switch (e.fix.do) {
@@ -852,7 +854,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
       if (!s.csv || s.current === null || s.busy !== null || s.training !== null) return s;
       return {
         ...s, busy: 'csv', recipe: e.recipe, pending: { filter: s.filter, restore: restoreOf(s) }, notice: null, error: null,
-        outbox: [{ type: 'loadCsv', file: s.current, hints: s.csv.reading, ...recipeOf(e.recipe) }],
+        outbox: [{ type: 'loadCsv', file: s.current, hints: s.csv.reading, ...recipeOf(e.recipe), ...fileRowsOf(s.filter) }],
       };
     case 'goalChosen': {
       if (!s.csv || s.training !== null || s.busy !== null || !s.csv.headers.includes(e.goal.target)) return s;
@@ -1106,7 +1108,7 @@ function onUi(state: AppState, e: UiEvent): AppState {
         cleared: null,
         versions: { ...s.versions, ...Object.fromEntries(v.results.map((x) => [x.engine, x.version])) },
         outbox: [
-          { type: 'loadCsv', file: v.current, hints: v.reading, ...recipeOf(v.recipe ?? NO_RECIPE) },
+          { type: 'loadCsv', file: v.current, hints: v.reading, ...recipeOf(v.recipe ?? NO_RECIPE), ...fileRowsOf(v.filter) },
           ...(v.models.length > 0 ? [{ type: 'restoreModels' as const, models: v.models }] : []),
         ],
       };
@@ -1124,6 +1126,8 @@ function onUi(state: AppState, e: UiEvent): AppState {
 }
 
 const recipeOf = (recipe: Recipe): { recipe?: Recipe } => (isPlain(recipe) ? {} : { recipe });
+/** A filtered copy's rows, by their place in the whole file: for naming a row the way the person's file does. */
+const fileRowsOf = (filter: AppliedFilter | null | undefined): { fileRows?: Int32Array } => (filter?.rows ? { fileRows: filter.rows } : {});
 const restoreOf = (s: AppState): Restore => ({ target: s.target, task: s.task, also: s.also, checked: s.checked, kinds: s.kinds });
 const noCurve = (s: AppState): AppState['curve'] => ({ column: null, asked: s.curve.asked + 1, waiting: false, curve: null });
 
@@ -1195,7 +1199,7 @@ function undo(s: AppState): AppState {
   if (current !== s.current || recipe !== s.recipe) {
     return {
       ...base, busy: 'csv', current, recipe, notice: null, pending: { filter, restore: { target, task, also: choices.also, checked: choices.checked, kinds: choices.kinds } },
-      outbox: [{ type: 'loadCsv', file: current!, hints: s.csv.reading, ...recipeOf(recipe) }],
+      outbox: [{ type: 'loadCsv', file: current!, hints: s.csv.reading, ...recipeOf(recipe), ...fileRowsOf(filter) }],
     };
   }
   if (target === s.target) return { ...base, task };

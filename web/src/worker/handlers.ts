@@ -14,6 +14,7 @@ import { TEST_MIN_ROWS, describeSplitError, makeSplits, testSplit, timeTestSplit
 import { finish, testTruth, type Candidate } from '../tuner/finish';
 import { finishForecast } from '../tuner/forecastFit';
 import { Rng } from '../tuner/rng';
+import { surprisesOf, type Surprises } from '../tuner/surprises';
 import { EngineError, isMemoryError, type Engine } from '../engine/types';
 import { ModelFileError, buildModelFile, parseModelFile, type ModelFile } from '../model/modelFile';
 import { forecastNext, formatValue, predictOne, predictTable, thresholdOf, whatIf, type Truth } from '../model/predict';
@@ -138,6 +139,8 @@ export class Handlers {
   private run: Run | null = null;
   private check: Checked | null = null;
   private fileCheck: FileChecked | null = null;
+  /** The row numbers of the last whole file read (null: each is its place plus 2), for a filtered copy of it. */
+  private sourceRows: Uint32Array | null = null;
 
   constructor(private readonly deps: HandlerDeps) {}
 
@@ -162,6 +165,12 @@ export class Handlers {
         case 'loadCsv': {
           const t = await parseCsv(req.file, req.hints);
           const recipe = req.recipe ?? NO_RECIPE;
+          if (!req.fileRows) this.sourceRows = t.fileRow ?? null;
+          else if (req.fileRows.length === t.rows) {
+            // A filtered copy: its rows by their number in the whole file, as read when it was loaded.
+            const whole = this.sourceRows;
+            t.fileRow = Uint32Array.from(req.fileRows, (i) => whole?.[i] ?? i + 2);
+          }
           const removed = applyRecipe(t, recipe);
           if (t.rows === 0) throw new CsvError('No rows are left after leaving those out.');
           this.table = t;
@@ -402,6 +411,16 @@ export class Handlers {
                 examples = []; // the report goes without them
               }
             }
+            // The rows set aside it got most wrong: worth checking for typing mistakes.
+            let surprises: Surprises | null = null;
+            if (this.check && this.trained[0] && !req.forecast) {
+              try {
+                const c = this.check;
+                surprises = surprisesOf(t, this.trained[0].schema, c.source, c.y, c.preds[0]!, c.numOutputs, candidates[0]!.result.importance);
+              } catch {
+                surprises = null; // a side note: the results go without it
+              }
+            }
             post({
               type: 'trained',
               results: candidates.map((c) => ({
@@ -415,6 +434,7 @@ export class Handlers {
                 check: c.result.check,
                 checkedOn: c.checkedOn,
                 ...(c === candidates[0] && examples.length > 0 ? { examples } : {}),
+                ...(c === candidates[0] && surprises ? { surprises } : {}),
                 ...(c === candidates[0] && simple ? { baselines: simple } : {}),
                 ...(c === candidates[0] && range ? { range } : {}),
                 ...(c.blend ? { blend: { engine: c.blend.engine, version: c.blend.engineVersion, weight: c.blend.weight, ...(c.blend.weights ? { weights: c.blend.weights } : {}) } } : {}),

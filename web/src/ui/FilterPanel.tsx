@@ -144,9 +144,11 @@ export function FilterPanel({ state, dispatch }: { state: AppState; dispatch: Di
     setProblem(null);
     try {
       const bytes = await session.export(where);
+      // Kept so the page can name a row by its place in the whole file. Not needed for the filter itself.
+      const rows = await session.rows(where).catch(() => null);
       const file = new File([bytes as BlobPart], source.name, { type: 'text/csv' });
       const summary = custom !== null ? custom.trim() : describeConditions(conditions, columns, joiner);
-      const filter = { conditions, joiner, custom, summary, total: session.total };
+      const filter = { conditions, joiner, custom, summary, total: session.total, ...(rows && rows.length > 0 ? { rows } : {}) };
       shown.current = filter;
       dispatch({ type: 'filterApplied', file, filter });
     } catch (e) {

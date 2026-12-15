@@ -152,6 +152,16 @@ export function buildReport(s: AppState): string {
     }
   }
 
+  const worst = r.check?.kind === 'backtest' ? undefined : r.surprises;
+  if (worst && worst.rows.length > 0) {
+    h2('Rows it got most wrong');
+    p('From the rows set aside for the check, before the model had learned from them. Worth checking for typing mistakes or unusual cases. Row numbers are as a spreadsheet shows them, with the column names in row 1.', 'muted');
+    const cell = (v: string): string => (v === '' ? '(empty)' : v);
+    out.push(table(['Row', `True “${schema.target}”`, 'Its answer', ...worst.columns], worst.rows.map((x) => [
+      whole(x.row), cell(x.actual), x.sure !== undefined ? `${cell(x.answer)} (${percent(x.sure, 0)} sure)` : cell(x.answer), ...x.cells.map(cell),
+    ])));
+  }
+
   h2('What it pays attention to');
   const top = [...r.importance].filter((f) => f.gain > 0).sort((a, b) => b.gain - a.gain).slice(0, 15);
   const max = top[0]?.gain ?? 1;
