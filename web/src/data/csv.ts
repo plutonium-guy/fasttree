@@ -16,10 +16,11 @@ export interface Table {
   /** Columns worked out from others by the person's choice (see data/recipe.ts). */
   made?: Made[];
   /**
-   * Where rows were left out (a filter, copies, far-off values): each row's place among the data
-   * rows of the file the person chose, from 0. Absent: every row is still at its own place.
+   * Each row's number in the person's file as a spreadsheet shows it (the column names in row 1),
+   * where that is not simply its place plus 2: blank lines skipped on reading, rows left out by a
+   * filter, as copies or for far-off values. See `fileRowOf`.
    */
-  fileRow?: Int32Array;
+  fileRow?: Uint32Array;
 }
 
 export class CsvError extends Error {
@@ -28,6 +29,9 @@ export class CsvError extends Error {
     this.name = 'CsvError';
   }
 }
+
+/** A row's number in the person's file as a spreadsheet shows it: the column names are row 1. */
+export const fileRowOf = (t: Table, r: number): number => t.fileRow?.[r] ?? r + 2;
 
 function cleanHeaders(raw: string[]): string[] {
   const seen = new Map<string, number>();
@@ -59,10 +63,13 @@ export async function parseCsv(input: string | File, hints?: Partial<Reading>, o
   if (text.includes('\u0000')) {
     throw new CsvError('This file is not saved as plain text. In your spreadsheet, choose “Save as CSV UTF-8” and try again.');
   }
+  // The delimiter is guessed from the first lines with blank lines left out (Papa looks at 10 rows),
+  // then the whole text is read with blank lines kept, and skipped below, so each row's number in the file is known.
+  const delimiter = Papa.parse<string[]>(text, { header: false, skipEmptyLines: 'greedy', delimiter: '', preview: 10, worker: false }).meta.delimiter;
   const result = Papa.parse<string[]>(text, {
     header: false,
-    skipEmptyLines: 'greedy',
-    delimiter: '',
+    skipEmptyLines: false,
+    delimiter,
     worker: false,
   });
   // An unclosed quote swallows the rest of the file into one cell: report it rather than load it.
@@ -74,7 +81,12 @@ export async function parseCsv(input: string | File, hints?: Partial<Reading>, o
       throw new CsvError(`Row ${(err.row ?? 0) + 1} has a quotation mark in the wrong place.`);
     }
   }
-  const data = result.data;
+  // Lines with nothing but spaces and commas in them are skipped, as Papa's 'greedy' would.
+  const kept: number[] = [];
+  result.data.forEach((row, i) => {
+    if (row.join('').trim() !== '') kept.push(i);
+  });
+  const data = kept.map((i) => result.data[i]!);
   if (data.length === 0) throw new CsvError('The file is empty.');
   const first = data[0]!;
   if (first.length < 2) throw new CsvError('The file needs at least two columns (found 1).');
@@ -85,7 +97,7 @@ export async function parseCsv(input: string | File, hints?: Partial<Reading>, o
     const row = data[r]!;
     if (row.length !== first.length) {
       throw new CsvError(
-        `Row ${r + 1} has ${row.length} cells but the header has ${first.length}. Every row must have the same number of cells.`,
+        `Row ${kept[r]! + 1} has ${row.length} cells but the header has ${first.length}. Every row must have the same number of cells.`,
       );
     }
   }
@@ -97,6 +109,8 @@ export async function parseCsv(input: string | File, hints?: Partial<Reading>, o
     for (let c = 0; c < columns.length; c++) columns[c]![r] = row[c]!;
   }
   const table: Table = { headers: cleanHeaders(first), columns, rows };
+  // Row numbers only where a blank line was skipped before the last row: otherwise each is its place plus 2.
+  if (kept[rows]! !== rows) table.fileRow = Uint32Array.from(kept.slice(1), (i) => i + 1);
   applyReading(table, hints, only);
   return table;
 }

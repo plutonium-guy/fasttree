@@ -139,6 +139,8 @@ export class Handlers {
   private run: Run | null = null;
   private check: Checked | null = null;
   private fileCheck: FileChecked | null = null;
+  /** The row numbers of the last whole file read (null: each is its place plus 2), for a filtered copy of it. */
+  private sourceRows: Uint32Array | null = null;
 
   constructor(private readonly deps: HandlerDeps) {}
 
@@ -163,7 +165,12 @@ export class Handlers {
         case 'loadCsv': {
           const t = await parseCsv(req.file, req.hints);
           const recipe = req.recipe ?? NO_RECIPE;
-          if (req.fileRows && req.fileRows.length === t.rows) t.fileRow = req.fileRows;
+          if (!req.fileRows) this.sourceRows = t.fileRow ?? null;
+          else if (req.fileRows.length === t.rows) {
+            // A filtered copy: its rows by their number in the whole file, as read when it was loaded.
+            const whole = this.sourceRows;
+            t.fileRow = Uint32Array.from(req.fileRows, (i) => whole?.[i] ?? i + 2);
+          }
           const removed = applyRecipe(t, recipe);
           if (t.rows === 0) throw new CsvError('No rows are left after leaving those out.');
           this.table = t;

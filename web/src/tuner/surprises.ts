@@ -1,6 +1,6 @@
 // The rows set aside that the best model got most wrong. They are often a typing mistake or an
 // unusual case, which the person can go and look at in their own file.
-import type { Table } from '../data/csv';
+import { fileRowOf, type Table } from '../data/csv';
 import type { Schema } from '../data/encode';
 import type { Task } from '../types';
 
@@ -91,8 +91,7 @@ export function surprisesOf(
     const r = source[i]!;
     const actual = cellOf(t, schema.target, r);
     const cells = columns.map((c) => cellOf(t, c, r));
-    // Spreadsheet rows count from 1, and the column names take the first.
-    const row = (t.fileRow?.[r] ?? r) + 2;
+    const row = fileRowOf(t, r);
     if (task === 'regression') return { row, actual, answer: answerNumber(pred[i]!), cells };
     if (task === 'binary') {
       const p = pred[i]!;

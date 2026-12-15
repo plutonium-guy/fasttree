@@ -69,8 +69,8 @@ describe('surprisesOf', () => {
 
   it('follows the rows a filter kept', async () => {
     const t = await parseCsv(csv);
-    // As if this were a filtered copy holding the file's data rows 3 to 7.
-    t.fileRow = Int32Array.from([3, 4, 5, 6, 7]);
+    // As if this were a filtered copy holding the file's rows 5 to 9.
+    t.fileRow = Uint32Array.from([5, 6, 7, 8, 9]);
     applyRecipe(t, NO_RECIPE);
     const schema = buildSchema(t, 'price', 'regression', [{ name: 'size', kind: 'numeric' }]);
     const out = surprisesOf(t, schema, [4], [400], [10], 1, [1])!;

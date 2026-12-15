@@ -21,10 +21,12 @@ export async function toCsvFile(file: File): Promise<File> {
     throw new ImportError(`This kind of spreadsheet file (.${ext}) cannot be read here. In your spreadsheet program, save it as .xlsx or as CSV and try again.`);
   }
   if (ext === 'xlsx' || ext === 'xlsm') {
-    const [{ readXlsx, XlsxError }, { default: Papa }] = await Promise.all([import('./xlsx'), import('papaparse')]);
+    const [{ readXlsx, sheetCsv, XlsxError }, { default: Papa }] = await Promise.all([import('./xlsx'), import('papaparse')]);
     try {
-      const rows = readXlsx(new Uint8Array(await file.arrayBuffer()));
-      return new File([Papa.unparse(rows, { newline: '\n' })], file.name, { type: 'text/csv' });
+      const at: number[] = [];
+      const rows = readXlsx(new Uint8Array(await file.arrayBuffer()), at);
+      // Empty rows stay as blank lines: the page names rows by their number in the sheet.
+      return new File([sheetCsv(rows, at, (r) => Papa.unparse(r, { newline: '\n' }))], file.name, { type: 'text/csv' });
     } catch (e) {
       throw new ImportError(e instanceof XlsxError ? e.message : 'This Excel file could not be read. Save it as CSV and try again.');
     }

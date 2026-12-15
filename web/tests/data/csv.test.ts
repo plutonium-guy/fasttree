@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CsvError, parseCsv } from '../../src/data/csv';
+import { CsvError, fileRowOf, parseCsv } from '../../src/data/csv';
 
 const base = [['a', 'b'], ['1', 'x'], ['2', 'y'], ['3', 'z']];
 const make = (d: string, nl = '\n') => base.map((r) => r.join(d)).join(nl) + nl;
@@ -87,5 +87,22 @@ describe('parseCsv', () => {
     await expect(parseCsv(utf16)).rejects.toThrow(msg);
     const bytes = new Uint8Array([0xff, 0xfe, ...Array.from('a,b\n1,2\n', (c) => [c.charCodeAt(0), 0]).flat()]);
     await expect(parseCsv(new File([bytes], 'u16.csv'))).rejects.toThrow(msg);
+  });
+});
+
+describe('row numbers in the file', () => {
+  it('counts the blank lines it skips, so each row keeps its number as a spreadsheet shows it', async () => {
+    const t = await parseCsv('\n\na,b\n1,x\n\n , \n2,"y\nz"\n3,w\n\n');
+    expect(t.columns).toEqual([['1', '2', '3'], ['x', 'y\nz', 'w']]);
+    // Lines 1–2 blank, names on 3, then rows on 4, 7 and 8 (a cell over two lines is one row).
+    expect(Array.from({ length: t.rows }, (_, r) => fileRowOf(t, r))).toEqual([4, 7, 8]);
+  });
+  it('keeps nothing extra when no line was skipped before the last row', async () => {
+    const t = await parseCsv('a,b\n1,x\n2,y\n\n\n');
+    expect(t.fileRow).toBeUndefined();
+    expect([fileRowOf(t, 0), fileRowOf(t, 1)]).toEqual([2, 3]);
+  });
+  it('names a row that does not have enough cells by its line', async () => {
+    await expect(parseCsv('a,b\n1,x\n\n2\n')).rejects.toThrow(/^Row 4 has 1 cells/);
   });
 });

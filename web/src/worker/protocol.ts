@@ -27,7 +27,7 @@ export type Request =
   | { type: 'loadCsv'; file: File; hints?: Partial<Reading>;
       /** Rows to leave out and columns to make once the file is read. */
       recipe?: Recipe;
-      /** A filtered copy: each of its rows' place among the data rows of the whole file, from 0. */
+      /** A filtered copy: each of its rows' place among the rows of the whole file as last read (blank lines skipped), from 0. */
       fileRows?: Int32Array }
   | { type: 'detectTask'; target: string }
   /** Numbers for the pictures of one column, and of how it goes with `target`. `id` comes back with them. */

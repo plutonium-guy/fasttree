@@ -93,8 +93,11 @@ export function serialToDate(serial: number, date1904: boolean): string {
   return `${day} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 }
 
-/** The first sheet of an .xlsx file as rows of text cells, every row as wide as the widest. Empty rows are dropped. */
-export function readXlsx(bytes: Uint8Array): string[][] {
+/**
+ * The first sheet of an .xlsx file as rows of text cells, every row as wide as the widest. Empty rows
+ * are dropped; `at`, when given, receives each kept row's number in the sheet (from 1).
+ */
+export function readXlsx(bytes: Uint8Array, at?: number[]): string[][] {
   let files: Files;
   try {
     files = unzipSync(bytes);
@@ -111,7 +114,10 @@ export function readXlsx(bytes: Uint8Array): string[][] {
 
   const rows: string[][] = [];
   let width = 0;
+  let number = 0;
   for (const row of all(sheet, 'row')) {
+    const r = Number(row.getAttribute('r'));
+    number = Number.isInteger(r) && r > number ? r : number + 1;
     const cells: string[] = [];
     let next = 0;
     for (const c of all(row, 'c')) {
@@ -137,10 +143,27 @@ export function readXlsx(bytes: Uint8Array): string[][] {
     }
     if (cells.some((x) => x.trim() !== '')) {
       rows.push(cells);
+      at?.push(number);
       width = Math.max(width, cells.length);
     }
   }
   if (rows.length === 0) throw new XlsxError('The first sheet of this Excel file is empty.');
   for (const r of rows) while (r.length < width) r.push('');
   return rows;
+}
+
+/**
+ * The rows as CSV text, with a blank line for each empty row of the sheet before them, so that the
+ * reader can still tell every row's number in the sheet. `at` as `readXlsx` gives it.
+ */
+export function sheetCsv(rows: string[][], at: number[], unparse: (rows: string[][]) => string): string {
+  if (at.length !== rows.length || at.every((n, i) => n === i + 1)) return unparse(rows);
+  const out: string[] = [];
+  let last = 0;
+  rows.forEach((row, i) => {
+    for (let n = last + 1; n < at[i]!; n++) out.push('');
+    out.push(unparse([row]));
+    last = at[i]!;
+  });
+  return out.join('\n');
 }
